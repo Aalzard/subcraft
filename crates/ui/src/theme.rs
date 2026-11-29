@@ -1,5 +1,6 @@
-//! Colour themes: Dark (layered charcoal surfaces, one warm accent), Light, and a neutral
-//! mid-grey Painter-style theme. Inter for text, Phosphor for icons (both embedded, see
+//! Colour themes: Dark (layered charcoal surfaces, one warm accent), Light, a neutral
+//! mid-grey Painter-style theme and Monochrome (greys only). Any of them can take an accent
+//! colour picked by the user (Settings > General > Accent color). Inter for text, Phosphor for icons (both embedded, see
 //! `assets/fonts`).
 //!
 //! Every colour the interface draws its chrome with is a field of [`Palette`]. The functions
@@ -8,7 +9,7 @@
 
 use std::sync::Arc;
 #[cfg(not(test))]
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle, Visuals};
 use egui_dock::Style as DockStyle;
@@ -23,17 +24,21 @@ pub enum ThemeKind {
     Light,
     /// Neutral mid-dark greys and flatter panels.
     Painter,
+    /// Painter-style greys with a light grey accent: no colour in the chrome except status
+    /// marks (warnings, errors).
+    Monochrome,
 }
 
 impl ThemeKind {
-    pub const ALL: [ThemeKind; 3] = [ThemeKind::Dark, ThemeKind::Light, ThemeKind::Painter];
+    pub const ALL: [ThemeKind; 4] = [ThemeKind::Dark, ThemeKind::Light, ThemeKind::Painter, ThemeKind::Monochrome];
 
-    /// The theme named as in settings files (`dark`, `light`, `painter`; `--theme`).
+    /// The theme named as in settings files (`dark`, `light`, `painter`, `monochrome`; `--theme`).
     pub fn parse(name: &str) -> Option<ThemeKind> {
         match name.to_ascii_lowercase().as_str() {
             "dark" => Some(ThemeKind::Dark),
             "light" => Some(ThemeKind::Light),
             "painter" => Some(ThemeKind::Painter),
+            "monochrome" | "mono" => Some(ThemeKind::Monochrome),
             _ => None,
         }
     }
@@ -43,6 +48,7 @@ impl ThemeKind {
             ThemeKind::Dark => &DARK,
             ThemeKind::Light => &LIGHT,
             ThemeKind::Painter => &PAINTER,
+            ThemeKind::Monochrome => &MONOCHROME,
         }
     }
 }
@@ -222,6 +228,66 @@ pub const PAINTER: Palette = Palette {
     radius: 2,
 };
 
+// Monochrome: Painter-style greys, and the accent is a light grey, so selections, active toggles
+// and slider fills read by brightness alone. Status colours stay (a red error must still read).
+pub const MONOCHROME: Palette = Palette {
+    accent: rgb(206, 206, 206),
+    accent_hover: rgb(228, 228, 228),
+    accent_soft: rgb(82, 82, 82),
+    accent_dim: rgb(112, 112, 112),
+    on_accent: rgb(28, 28, 28),
+    folder: rgb(188, 188, 188),
+    folder_band: rgb(52, 52, 52),
+    tree_line: rgb(98, 98, 98),
+    ..PAINTER
+};
+
+impl Palette {
+    /// This palette with its accent colours derived from `accent` (sRGB), the way the built-in
+    /// themes relate theirs: a lighter hover, the accent mixed into the panel for selected rows
+    /// and active controls, and black or white marks on it, whichever reads better.
+    pub fn with_accent(&self, accent: Color32) -> Palette {
+        let accent = Color32::from_rgb(accent.r(), accent.g(), accent.b());
+        let (soft, dim) = if self.dark { (0.18, 0.45) } else { (0.25, 0.5) };
+        let dark_mark = rgb(20, 20, 20);
+        let light_mark = rgb(245, 245, 245);
+        let on_accent = if contrast_ratio(dark_mark, accent) >= contrast_ratio(light_mark, accent) { dark_mark } else { light_mark };
+        let mut accent_soft = mix(self.bg_1, accent, soft);
+        // A grey accent near the panel colour would leave selected rows invisible: push the
+        // selection away from the panel by brightness.
+        if !differs_by(accent_soft, self.bg_1, 20) || !differs_by(accent_soft, self.row_bands[1], 10) {
+            let toward = if self.dark { Color32::WHITE } else { Color32::BLACK };
+            accent_soft = mix(self.bg_1, toward, 0.12);
+        }
+        Palette { accent, accent_hover: mix(accent, Color32::WHITE, 0.15), accent_soft, accent_dim: mix(self.bg_1, accent, dim), on_accent, ..*self }
+    }
+}
+
+/// `a` to `b` by `t` (sRGB, enough for interface colours).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+fn differs_by(a: Color32, b: Color32, by: u8) -> bool {
+    a.r().abs_diff(b.r()).max(a.g().abs_diff(b.g())).max(a.b().abs_diff(b.b())) >= by
+}
+
+/// WCAG relative luminance of an sRGB colour.
+fn relative_luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// WCAG contrast ratio (1 to 21).
+fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// Text and marks drawn over the 3D and 2D views, usually on a dark translucent plate. The
 /// views do not follow the theme, so these do not either: with the Light theme's dark text they
 /// were unreadable over the dark render (the Dark theme's values, so Dark looks as before).
@@ -246,11 +312,36 @@ fn set_current_index(i: u8) {
     CURRENT.store(i, Ordering::Relaxed);
 }
 
+/// The user's accent colour: 0 for the theme's own, else `0x01RRGGBB`.
+#[cfg(not(test))]
+static ACCENT_BITS: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(not(test))]
+fn accent_bits() -> u32 {
+    ACCENT_BITS.load(Ordering::Relaxed)
+}
+
+#[cfg(not(test))]
+fn set_accent_bits(bits: u32) {
+    ACCENT_BITS.store(bits, Ordering::Relaxed);
+}
+
 // Tests run in parallel threads and many read the theme's colours: each test thread keeps its
 // own theme, so a test can switch themes the way Settings does without changing the others.
 #[cfg(test)]
 thread_local! {
     static CURRENT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static ACCENT_BITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn accent_bits() -> u32 {
+    ACCENT_BITS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn set_accent_bits(bits: u32) {
+    ACCENT_BITS.with(|c| c.set(bits));
 }
 
 #[cfg(test)]
@@ -268,9 +359,27 @@ pub fn current() -> ThemeKind {
     ThemeKind::ALL.get(current_index() as usize).copied().unwrap_or_default()
 }
 
-/// The palette of the theme in use.
-pub fn palette() -> &'static Palette {
-    current().palette()
+/// The accent colour the user picked (sRGB), or `None` for the theme's own.
+pub fn custom_accent() -> Option<Color32> {
+    let bits = accent_bits();
+    (bits != 0).then(|| Color32::from_rgb((bits >> 16) as u8, (bits >> 8) as u8, bits as u8))
+}
+
+fn accent_to_bits(accent: Option<[u8; 3]>) -> u32 {
+    accent.map_or(0, |[r, g, b]| 0x0100_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32)
+}
+
+/// The palette `kind` draws with under accent `accent` (`None`: the theme's own).
+pub fn palette_of(kind: ThemeKind, accent: Option<Color32>) -> Palette {
+    match accent {
+        Some(a) => kind.palette().with_accent(a),
+        None => *kind.palette(),
+    }
+}
+
+/// The palette of the theme in use, with the user's accent colour.
+pub fn palette() -> Palette {
+    palette_of(current(), custom_accent())
 }
 
 macro_rules! colours {
@@ -455,6 +564,14 @@ pub fn set(ctx: &egui::Context, kind: ThemeKind) {
     ctx.request_repaint();
 }
 
+/// Use accent colour `accent` (sRGB; `None`: each theme's own) in every theme from the next
+/// frame (Settings > General > Accent color).
+pub fn set_accent(ctx: &egui::Context, accent: Option<[u8; 3]>) {
+    set_accent_bits(accent_to_bits(accent));
+    apply_visuals(ctx, current());
+    ctx.request_repaint();
+}
+
 /// [`set`] when `kind` is not the theme in use (called every frame with the saved setting).
 pub fn follow(ctx: &egui::Context, kind: ThemeKind) {
     if current() != kind {
@@ -462,9 +579,16 @@ pub fn follow(ctx: &egui::Context, kind: ThemeKind) {
     }
 }
 
-/// Give both of egui's theme slots the visuals of `kind`.
+/// [`set_accent`] when `accent` is not the accent in use (called every frame with the saved setting).
+pub fn follow_accent(ctx: &egui::Context, accent: Option<[u8; 3]>) {
+    if accent_bits() != accent_to_bits(accent) {
+        set_accent(ctx, accent);
+    }
+}
+
+/// Give both of egui's theme slots the visuals of `kind`, with the user's accent colour.
 pub fn apply_visuals(ctx: &egui::Context, kind: ThemeKind) {
-    let v = visuals(kind.palette());
+    let v = visuals(&palette_of(kind, custom_accent()));
     ctx.set_visuals_of(egui::Theme::Light, v.clone());
     ctx.set_visuals_of(egui::Theme::Dark, v);
 }
@@ -757,7 +881,7 @@ mod tests {
         let ctx = egui::Context::default();
         apply(&ctx);
         assert_eq!(current(), ThemeKind::Dark);
-        for kind in [ThemeKind::Light, ThemeKind::Painter, ThemeKind::Light, ThemeKind::Dark] {
+        for kind in [ThemeKind::Light, ThemeKind::Painter, ThemeKind::Monochrome, ThemeKind::Light, ThemeKind::Dark] {
             follow(&ctx, kind);
             assert_eq!(current(), kind);
             let p = kind.palette();
@@ -776,10 +900,65 @@ mod tests {
 
     #[test]
     fn theme_names_are_stable_in_settings_files() {
-        for (kind, name) in [(ThemeKind::Dark, "\"dark\""), (ThemeKind::Light, "\"light\""), (ThemeKind::Painter, "\"painter\"")] {
+        for (kind, name) in [(ThemeKind::Dark, "\"dark\""), (ThemeKind::Light, "\"light\""), (ThemeKind::Painter, "\"painter\""), (ThemeKind::Monochrome, "\"monochrome\"")] {
             assert_eq!(serde_json::to_string(&kind).unwrap(), name);
             assert_eq!(serde_json::from_str::<ThemeKind>(name).unwrap(), kind);
             assert_eq!(ThemeKind::parse(name.trim_matches('"')), Some(kind), "--theme takes the same names");
         }
+    }
+
+    fn grey(c: Color32) -> bool {
+        c.r() == c.g() && c.g() == c.b()
+    }
+
+    /// Discord request 2026-11: a monochrome interface. Every chrome colour is a grey except
+    /// the status marks, and the accent still reads as a selection.
+    #[test]
+    fn monochrome_has_no_colour_but_status_marks() {
+        let p = MONOCHROME;
+        let chrome = [p.bg_0, p.bg_1, p.bg_2, p.bg_3, p.bg_4, p.row_bands[0], p.row_bands[1], p.row_separator, p.field, p.card, p.card_border, p.rail, p.border_soft, p.border, p.border_strong, p.text, p.text_dim, p.text_faint, p.accent, p.accent_hover, p.accent_soft, p.accent_dim, p.on_accent, p.folder, p.folder_band, p.tree_line];
+        for c in chrome {
+            assert!(grey(c), "{c:?} is not grey");
+        }
+        assert!(!grey(p.error) && !grey(p.warning), "errors and warnings keep their colour");
+        assert!(contrast(p.accent, p.bg_1) >= 4.5, "the grey accent stands out from the panels");
+        assert_eq!(ThemeKind::parse("monochrome"), Some(ThemeKind::Monochrome));
+    }
+
+    /// Discord request 2026-11: the orange accent replaced by any colour, in every theme.
+    #[test]
+    fn a_custom_accent_reaches_every_theme_and_stays_readable() {
+        let picks = [rgb(255, 0, 0), rgb(40, 120, 255), rgb(0, 200, 80), rgb(160, 60, 220), rgb(255, 255, 255), rgb(0, 0, 0), rgb(56, 56, 56), rgb(236, 235, 232), rgb(255, 230, 0)];
+        for kind in ThemeKind::ALL {
+            let base = *kind.palette();
+            assert_eq!(palette_of(kind, None), base, "{kind:?}: no pick keeps the theme's own accent");
+            for pick in picks {
+                let p = palette_of(kind, Some(pick));
+                assert_eq!(p.accent, pick, "{kind:?}: the picked colour is the accent");
+                assert!(contrast(p.on_accent, p.accent) >= 4.5, "{kind:?} {pick:?}: marks on the accent: {}", contrast(p.on_accent, p.accent));
+                assert!(differs(p.accent_soft, p.bg_1, 20) && differs(p.accent_soft, p.row_bands[1], 10), "{kind:?} {pick:?}: selected rows show");
+                assert_eq!((p.bg_1, p.text, p.error, p.radius), (base.bg_1, base.text, base.error, base.radius), "{kind:?}: only the accent changes");
+            }
+        }
+    }
+
+    #[test]
+    fn picking_an_accent_takes_effect_on_the_next_frame_and_reset_restores_it() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        for kind in [ThemeKind::Dark, ThemeKind::Light, ThemeKind::Monochrome] {
+            follow(&ctx, kind);
+            follow_accent(&ctx, Some([40, 120, 255]));
+            assert_eq!(custom_accent(), Some(rgb(40, 120, 255)));
+            assert_eq!(ACCENT(), rgb(40, 120, 255), "{kind:?}: the colour functions read it");
+            let mut drawn = None;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| drawn = Some(ui.visuals().selection.bg_fill));
+            out.textures_delta.clear();
+            assert_eq!(drawn, Some(rgb(40, 120, 255)), "{kind:?}: egui's selection uses it");
+            follow_accent(&ctx, None);
+            assert_eq!((custom_accent(), ACCENT()), (None, kind.palette().accent), "{kind:?}: reset gives the theme's accent");
+            assert_eq!(ctx.style_of(egui::Theme::Dark).visuals.selection.bg_fill, kind.palette().accent);
+        }
+        follow(&ctx, ThemeKind::Dark);
     }
 }
