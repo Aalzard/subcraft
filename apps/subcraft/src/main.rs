@@ -198,7 +198,7 @@ fn run_app() -> anyhow::Result<()> {
             }
             "--theme" => {
                 options.theme = Some(args.next().as_deref().and_then(subcraft_ui::theme::ThemeKind::parse)
-                    .ok_or_else(|| anyhow::anyhow!("--theme expects dark, light or painter"))?);
+                    .ok_or_else(|| anyhow::anyhow!("--theme expects dark, light, painter or monochrome"))?);
             }
             "--recover" => options.recover = true,
             "--reload-mesh" => options.reload_mesh = Some(args.next_os().ok_or_else(|| anyhow::anyhow!("--reload-mesh expects a model path"))?.into()),
@@ -225,7 +225,7 @@ fn run_app() -> anyhow::Result<()> {
                 options.autosave_interval = args.next().and_then(|s| s.parse::<f64>().ok()).map(std::time::Duration::from_secs_f64);
             }
             "-h" | "--help" | "-?" => {
-                println!("usage: subcraft [project.subcraft | mesh file] [--demo] [--view-2d] [--brush-panel] [--display-settings [environment|camera|post|render|visualization]] [--bake-high mesh] [--bake-preview] [--bake-preview-map map_key] [--bake-match always|name] [--bake-place auto,center,origin,offset=x:y:z,scale=s,rot=x:y:z] [--environment name] [--bake-size 256|512|1024|2048|4096] [--symmetry xyz] [--radial y8] [--screenshot out.png] [--path-trace [samples]] [--welcome] [--quick-start] [--guide-step 1..6] [--reset-layout] [--window-size WxH] [--camera yaw,pitch,zoom[,x,y,z]] [--scale 1.5] [--theme dark|light|painter] [--x11] [--recover] [--autosave-interval seconds] [--export-path folder] [--mesh-map key | baked_map.png ...] [--mesh-maps a.png,b.png] [--disable-version-checking] [--split-by-udim] [--version | -v]");
+                println!("usage: subcraft [project.subcraft | mesh file] [--demo] [--view-2d] [--brush-panel] [--display-settings [environment|camera|post|render|visualization]] [--bake-high mesh] [--bake-preview] [--bake-preview-map map_key] [--bake-match always|name] [--bake-place auto,center,origin,offset=x:y:z,scale=s,rot=x:y:z] [--environment name] [--bake-size 256|512|1024|2048|4096] [--symmetry xyz] [--radial y8] [--screenshot out.png] [--path-trace [samples]] [--welcome] [--quick-start] [--guide-step 1..6] [--reset-layout] [--window-size WxH] [--camera yaw,pitch,zoom[,x,y,z]] [--scale 1.5] [--theme dark|light|painter|monochrome] [--x11] [--recover] [--autosave-interval seconds] [--export-path folder] [--mesh-map key | baked_map.png ...] [--mesh-maps a.png,b.png] [--disable-version-checking] [--split-by-udim] [--version | -v]");
                 return Ok(());
             }
             _ => options.mesh = Some(std::path::PathBuf::from(raw)),

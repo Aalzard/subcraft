@@ -1102,6 +1102,7 @@ impl SubcraftApp {
         }
         state.recovery.prefs.apply_ui_size(&cc.egui_ctx);
         let launch_theme = options.theme.map(|t| (t, state.recovery.prefs.theme));
+        theme::set_accent(&cc.egui_ctx, state.recovery.prefs.accent_color);
         theme::set(&cc.egui_ctx, shown_theme(state.recovery.prefs.theme, launch_theme));
         crate::i18n::sync(&cc.egui_ctx, state.recovery.prefs.language);
         subcraft_compositor::gpu::set_gpu_compositing_enabled(state.recovery.prefs.use_gpu_compositing && !subcraft_app::safe_mode::is_active());
@@ -2614,6 +2615,7 @@ impl eframe::App for SubcraftApp {
         self.state.recovery.prefs.apply_ui_size(&ctx);
         // Settings > General > Theme applies on the next frame.
         theme::follow(&ctx, shown_theme(self.state.recovery.prefs.theme, self.launch_theme));
+        theme::follow_accent(&ctx, self.state.recovery.prefs.accent_color);
         // The contextual toolbar's Viewport Mode dropdown asks; the docks live here.
         if let Some(layout) = self.state.view_layout_request.take() {
             apply_view_layout(&mut self.dock, layout);
@@ -2650,6 +2652,10 @@ impl eframe::App for SubcraftApp {
                 // Scripted capture: Preferences with the language dropdown open (CJK native names).
                 self.state.recovery.show_prefs = true;
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("capture_language_picker"), true));
+            } else if which == "settings" {
+                // Scripted capture: Settings > General (theme and accent colour).
+                self.state.recovery.prefs_tab = crate::recovery::SettingsTab::General;
+                self.state.recovery.show_prefs = true;
             } else if which == "settings-shortcuts" {
                 // Scripted capture: Settings > Shortcuts (the saved preferences are not touched).
                 self.state.recovery.prefs_tab = crate::recovery::SettingsTab::Shortcuts;

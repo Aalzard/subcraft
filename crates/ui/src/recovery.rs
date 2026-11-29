@@ -124,6 +124,9 @@ pub struct Preferences {
     pub language: crate::i18n::Language,
     /// Interface colours (Dark when absent from an older settings file).
     pub theme: crate::theme::ThemeKind,
+    /// Accent colour picked by the user (sRGB), used by every theme; `None` keeps each theme's
+    /// own (orange, or grey in Monochrome).
+    pub accent_color: Option<[u8; 3]>,
     /// Last brush colours picked (linear RGB, newest first, at most
     /// [`crate::color_picker::MAX_RECENT`]).
     pub recent_colors: Vec<[f32; 3]>,
@@ -202,6 +205,7 @@ impl Default for Preferences {
             new_project: Default::default(),
             language: Default::default(),
             theme: Default::default(),
+            accent_color: None,
             recent_colors: Vec::new(),
             ui_size_85: true,
             community: Default::default(),
@@ -444,6 +448,7 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
                 crate::theme::ThemeKind::Dark => tr("Dark"),
                 crate::theme::ThemeKind::Light => tr("Light"),
                 crate::theme::ThemeKind::Painter => tr("Painter-style"),
+                crate::theme::ThemeKind::Monochrome => tr("Monochrome"),
             };
             egui::ComboBox::from_id_salt("ui_theme").selected_text(name(rec.prefs.theme)).show_ui(ui, |ui| {
                 for kind in crate::theme::ThemeKind::ALL {
@@ -453,6 +458,7 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
             .response
             .on_hover_text(tr("Colours of the panels and controls. The 3D view background is set under Background color."));
         });
+        accent_color_row(ui, &mut rec.prefs.accent_color, theme::current());
         ui.horizontal(|ui| {
             let l = crate::reset_row::label(ui, tr("UI size"));
             ui.spacing_mut().slider_width = 155.0;
@@ -719,6 +725,28 @@ fn shortcuts_page(state: &mut UiState, ctx: &egui::Context) {
     }
 }
 
+/// Settings > General > Accent color: a colour button showing the accent in use (the theme's
+/// own until one is picked) and Reset back to the theme's own.
+fn accent_color_row(ui: &mut egui::Ui, accent: &mut Option<[u8; 3]>, kind: crate::theme::ThemeKind) {
+    ui.horizontal(|ui| {
+        ui.label(tr("Accent color"));
+        let own = kind.palette().accent;
+        let mut shown = accent.unwrap_or([own.r(), own.g(), own.b()]);
+        let r = egui::color_picker::color_edit_button_srgb(ui, &mut shown)
+            .on_hover_text(tr("Colour of selections, active controls and highlights, in every theme."));
+        if r.changed() {
+            *accent = Some(shown);
+        }
+        if accent.is_some() {
+            if secondary_button(ui, tr("Reset")).on_hover_text(tr("Use the theme's own accent colour")).clicked() {
+                *accent = None;
+            }
+        } else {
+            ui.label(RichText::new(tr("Theme default")).small().color(TEXT_DIM()));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -743,6 +771,21 @@ mod tests {
         assert_eq!((future.theme, future.autosave_minutes), (crate::theme::ThemeKind::Dark, 4), "an unknown theme keeps the rest");
         let painter = Preferences::from_json_lenient(r#"{"theme":"painter"}"#);
         assert_eq!(painter.theme, crate::theme::ThemeKind::Painter);
+        let mono = Preferences::from_json_lenient(r#"{"theme":"monochrome"}"#);
+        assert_eq!(mono.theme, crate::theme::ThemeKind::Monochrome);
+    }
+
+    /// The accent colour is saved; older files and broken values keep each theme's own.
+    #[test]
+    fn the_accent_color_is_a_saved_setting() {
+        assert_eq!(Preferences::default().accent_color, None);
+        assert_eq!(Preferences::from_json_lenient(r#"{"autosave_minutes":3}"#).accent_color, None, "older settings files");
+        let p = Preferences { accent_color: Some([40, 120, 255]), ..Default::default() };
+        let json = serde_json::to_string(&p).unwrap();
+        assert!(json.contains("\"accent_color\":[40,120,255]"), "{json}");
+        assert_eq!(Preferences::from_json_lenient(&json).accent_color, Some([40, 120, 255]));
+        let broken = Preferences::from_json_lenient(r#"{"accent_color":"blue","autosave_minutes":4}"#);
+        assert_eq!((broken.accent_color, broken.autosave_minutes), (None, 4), "a broken value keeps the rest");
     }
 
     #[test]
