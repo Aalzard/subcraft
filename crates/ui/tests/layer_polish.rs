@@ -190,11 +190,13 @@ fn ctrl_drag_duplicates_a_layer_and_selected_rows_drag_together() {
 
 #[test]
 fn a_colour_tag_draws_a_stripe_on_its_row_and_a_dimmed_one_inside_a_tagged_folder() {
+    use subcraft_ui::panels::layers::{tag_colors, TAG_BAND};
     let (mut state, ctx, [one, _, three]) = fixture();
     let [r, g, b] = LayerColor::Teal.rgb();
     let teal = egui::Color32::from_rgb(r, g, b);
+    // #780: the band is TAG_BAND wide at the row's left edge, away from the scroll bar.
     let stripes = |out: &egui::FullOutput, color: egui::Color32| {
-        out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(rect) if rect.fill == color && rect.rect.width() <= 4.5)).count()
+        out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(rect) if rect.fill == color && (rect.rect.width() - TAG_BAND).abs() < 0.5)).count()
     };
     let out = layout(&mut state, &ctx);
     assert_eq!(stripes(&out, teal), 0);
@@ -209,7 +211,10 @@ fn a_colour_tag_draws_a_stripe_on_its_row_and_a_dimmed_one_inside_a_tagged_folde
     state.session.execute(Command::SetLayerColor { layers: vec![folder], color: Some(LayerColor::Teal) }).unwrap();
     let out = layout(&mut state, &ctx);
     assert_eq!(stripes(&out, teal), 2, "the folder and the tagged layer");
-    assert_eq!(stripes(&out, teal.gamma_multiply(0.4)), 1, "the layer inside the folder");
+    assert_eq!(stripes(&out, tag_colors(teal, false).0), 1, "the layer inside the folder");
+    // Each tagged row is tinted too (under its content).
+    let tints = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(rect) if rect.fill == tag_colors(teal, true).1 && rect.rect.width() > 100.0)).count();
+    assert_eq!(tints, 2, "the folder and the tagged layer");
 }
 
 /// QA 2026-11: the eye column ignored a press and release in one frame (a quick pen tap, a slow
