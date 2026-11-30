@@ -111,6 +111,17 @@ fn pressure_toggles_sit_on_their_rows_and_switch_pen_pressure() {
     let out = frame(&mut s, &ctx, vec![]);
     assert!(text_y(&out, "Minimum Flow").is_some());
 
+    // #781: Stroke opacity has its own pen pressure toggle and minimum.
+    assert!(!s.session.brush.settings.opacity_pressure());
+    assert!(text_y(&out, "Minimum Opacity").is_none());
+    click_id(&mut s, &ctx, brush_rows::pressure_toggle_id("opacity"));
+    assert!(s.session.brush.settings.opacity_pressure());
+    assert!(s.session.brush.settings.pressure_opacity_factor(0.25) < 0.5, "a light touch caps the stroke lower");
+    let out = frame(&mut s, &ctx, vec![]);
+    assert!(text_y(&out, "Minimum Opacity").is_some());
+    click_id(&mut s, &ctx, brush_rows::pressure_toggle_id("opacity"));
+    assert!(!s.session.brush.settings.opacity_pressure());
+
     for (key, get) in [("size_jitter", (|b: &subcraft_paint::BrushSettings| b.size_jitter_pressure) as fn(&subcraft_paint::BrushSettings) -> bool),
         ("flow_jitter", |b| b.flow_jitter_pressure), ("angle_jitter", |b| b.angle_jitter_pressure), ("position_jitter", |b| b.position_jitter_pressure)] {
         assert!(!get(&s.session.brush.settings));

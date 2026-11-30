@@ -154,6 +154,8 @@ pub enum Command {
     /// Painter's Focus mode: only the selected texture set is shown, and the view follows the
     /// selection until it is turned off. View state only.
     SetTextureSetFocus(bool),
+    /// Solo mode (view state, no history): only the selected layer shows in the viewports (#775).
+    SetSolo(bool),
     /// Show or hide a texture set's part of the model in the viewport. View state only: not saved,
     /// no undo step.
     SetTextureSetHidden { texture_set: TextureSetId, hidden: bool },

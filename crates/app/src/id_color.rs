@@ -72,6 +72,38 @@ impl Session {
         Ok(Some(color))
     }
 
+    /// Alt+click in "Pick from model" (#774): takes the ID color under the cursor out of the
+    /// mask (one undo step). `Ok(None)` when the model was missed or no picked color selects it.
+    pub fn unpick_id_color(&mut self, layer: LayerId, effect: EffectId, camera: &Camera, screen: Vec2) -> Result<Option<[f32; 3]>, CommandError> {
+        if self.is_stroking() { return Err(CommandError::StrokeInProgress); }
+        let ts = self.document().texture_sets.iter().find(|t| t.find(layer).is_some()).ok_or(CommandError::LayerNotFound)?;
+        let ts_id = ts.id;
+        let map = Self::id_color_effect(ts.find(layer), effect)?.map;
+        let Some(pick) = self.pick(camera, screen) else { return Ok(None) };
+        if self.document().texture_set_for_slot(pick.material_slot).map(|t| t.id) != Some(ts_id) { return Ok(None); }
+        let Some(color) = self.id_map_color_in(ts_id, map, pick.uv) else { return Ok(None) };
+        self.remove_id_color_matching(layer, effect, color)
+    }
+
+    /// [`Session::unpick_id_color`] at a texture UV (the 2D view).
+    pub fn unpick_id_color_uv(&mut self, layer: LayerId, effect: EffectId, uv: Vec2) -> Result<Option<[f32; 3]>, CommandError> {
+        if self.is_stroking() { return Err(CommandError::StrokeInProgress); }
+        let ts = self.document().texture_sets.iter().find(|t| t.find(layer).is_some()).ok_or(CommandError::LayerNotFound)?;
+        let ts_id = ts.id;
+        let map = Self::id_color_effect(ts.find(layer), effect)?.map;
+        if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) { return Ok(None); }
+        let Some(color) = self.id_map_color_in(ts_id, map, uv) else { return Ok(None) };
+        self.remove_id_color_matching(layer, effect, color)
+    }
+
+    fn remove_id_color_matching(&mut self, layer: LayerId, effect: EffectId, color: [f32; 3]) -> Result<Option<[f32; 3]>, CommandError> {
+        let layer_ref = self.document().texture_sets.iter().find_map(|t| t.find(layer));
+        let mut id = Self::id_color_effect(layer_ref, effect)?.clone();
+        if !id.remove_matching(color) { return Ok(None); }
+        self.execute(Command::SetIdColors { layer, effect, colors: id.colors })?;
+        Ok(Some(color))
+    }
+
     /// Removes one picked color (one undo step).
     pub fn remove_id_color(&mut self, layer: LayerId, effect: EffectId, index: usize) -> Result<(), CommandError> {
         let layer_ref = self.document().texture_sets.iter().find_map(|t| t.find(layer));

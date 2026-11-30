@@ -412,6 +412,53 @@ impl TextureSet {
         rec(&self.layers, None, id)
     }
 
+    /// True when `id` and every folder it is in are visible (the eye on each row is open).
+    /// False for a layer that does not exist.
+    pub fn is_shown(&self, id: LayerId) -> bool {
+        fn rec(list: &[Arc<Layer>], id: LayerId) -> Option<bool> {
+            for l in list {
+                if l.id == id {
+                    return Some(l.visible);
+                }
+                if let Some(shown) = rec(l.children(), id) {
+                    return Some(shown && l.visible);
+                }
+            }
+            None
+        }
+        rec(&self.layers, id).unwrap_or(false)
+    }
+
+    /// Solo view (#775): a copy of the stack in which only `id` shows. `id` and the folders it is
+    /// in are visible, every other layer is hidden, and `id`'s own children keep their eyes.
+    /// Layers that already have the wanted visibility stay shared with `self`. `None` when `id`
+    /// is not in this texture set.
+    pub fn solo_view(&self, id: LayerId) -> Option<TextureSet> {
+        fn rec(list: &mut [Arc<Layer>], id: LayerId) -> bool {
+            let mut found = false;
+            for l in list.iter_mut() {
+                let on_path = l.id == id || (!found && l.children().iter().any(|c| contains(c, id)));
+                if on_path {
+                    found = true;
+                    if !l.visible { Arc::make_mut(l).visible = true; }
+                    if l.id != id && let Some(children) = Arc::make_mut(l).children_mut() {
+                        rec(children, id);
+                    }
+                } else if l.visible {
+                    Arc::make_mut(l).visible = false;
+                }
+            }
+            found
+        }
+        fn contains(l: &Layer, id: LayerId) -> bool {
+            l.id == id || l.children().iter().any(|c| contains(c, id))
+        }
+        self.find(id)?;
+        let mut view = self.clone();
+        rec(&mut view.layers, id);
+        Some(view)
+    }
+
     /// True if `id` is `ancestor` or nested inside it.
     pub fn is_descendant_or_self(&self, id: LayerId, ancestor: LayerId) -> bool {
         if id == ancestor {

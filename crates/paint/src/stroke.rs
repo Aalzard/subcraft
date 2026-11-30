@@ -513,6 +513,7 @@ impl Stroke {
                 radius_px: 0.0,
                 radius_uv: radius_uv * scale,
                 flow,
+                ceiling: s.pressure_opacity_factor(self.pressure),
                 angle,
                 roundness: s.roundness * pen.roundness,
                 hardness: s.hardness,
@@ -623,6 +624,7 @@ impl Stroke {
         let [size_jitter, flow_jitter, angle_jitter, position_jitter] = s.jitters(self.pressure);
         let pen = s.pen_effect(self.pen_pose);
         let roundness = s.roundness * pen.roundness;
+        let ceiling = s.pressure_opacity_factor(self.pressure);
         let mut stamps = Vec::new();
         let mut stamp_k: Vec<u32> = Vec::new();
         for sample in samples {
@@ -695,7 +697,8 @@ impl Stroke {
                     let parts = self.parts.as_ref().filter(|p| p.enabled);
                     let accept = |t: u32| ctx.mesh.tri_material[t as usize] == ctx.geometry.material_slot && parts.is_none_or(|p|
                         ctx.geometry.triangle_region(t as usize, p.kind).is_some_and(|id| p.parts.contains(&id)));
-                    if let Some(st) = resolve_overlap(dab, ci, cam, ctx.mesh, ctx.bvh, ctx.displaced, s.alignment, self.alpha.is_some(), accept) {
+                    if let Some(mut st) = resolve_overlap(dab, ci, cam, ctx.mesh, ctx.bvh, ctx.displaced, s.alignment, self.alpha.is_some(), accept) {
+                        st.ceiling = ceiling;
                         // A trail point behind other geometry resolves onto the occluder: skip it.
                         if ci == 0 && let Some(Some(p)) = trail_points.get(di) && st.center.distance(*p) > dab.radius * 2.0 {
                             continue;

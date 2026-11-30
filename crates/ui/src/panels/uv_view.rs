@@ -759,7 +759,17 @@ fn id_pick_input(state: &mut UiState, ui: &Ui, response: &egui::Response, image:
         return false;
     }
     if response.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair); }
-    let (pointer, pressed, alt) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.modifiers.alt));
+    let (pointer, pressed, clicked, alt) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_clicked(), i.modifiers.alt));
+    // Alt+click on an ID Color mask's pick takes that color out of the mask (#774).
+    if alt && clicked && response.hovered() && let (Some((layer, effect)), Some(p)) = (mask_pick, pointer) {
+        let now = ui.input(|i| i.time);
+        match state.session.unpick_id_color_uv(layer, effect, image.to_uv(p)) {
+            Ok(Some(_)) => state.set_status("ID color removed. Alt+click more islands, Esc when done.", now),
+            Ok(None) => state.set_status("Nothing removed: that island is not in the mask.", now),
+            Err(e) => state.set_status(format!("ID Color Mask: {e}"), now),
+        }
+        return true;
+    }
     if !pressed || alt || !response.hovered() { return true; }
     let Some(p) = pointer else { return true };
     let uv = image.to_uv(p);

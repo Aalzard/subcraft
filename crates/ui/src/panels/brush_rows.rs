@@ -100,12 +100,32 @@ pub fn size_flow_opacity(ui: &mut Ui, s: &mut BrushSettings, brush: bool) {
             ui.data_mut(|d| d.insert_temp(memory, s.min_flow()));
         }
     });
+    // Stroke opacity, with its own pen pressure toggle (#781): a light touch caps the stroke lower.
+    let mut toggle = false;
+    let on = s.opacity_pressure();
     let mut shown = s.stroke_opacity * 100.0;
-    if slider_row_reset(ui, "Stroke opacity", &mut shown, d.stroke_opacity * 100.0, |v| egui::Slider::new(v, 0.0..=100.0).max_decimals(0).suffix("%"))
-        .on_hover_text("The most opacity one stroke can reach, however many stamps overlap")
-        .changed()
+    if slider_row_reset_with(ui, "Stroke opacity", &mut shown, d.stroke_opacity * 100.0, |v| egui::Slider::new(v, 0.0..=100.0).max_decimals(0).suffix("%"), |ui| {
+        toggle = pressure_toggle(ui, "opacity", on, "stroke opacity").clicked();
+    })
+    .on_hover_text("The most opacity one stroke can reach, however many stamps overlap")
+    .changed()
     {
         s.stroke_opacity = (shown * 0.01).clamp(0.0, 1.0);
+    }
+    let memory = Id::new("brush-min-opacity");
+    if toggle {
+        let min = ui.data(|d| d.get_temp::<f32>(memory)).unwrap_or(0.0);
+        s.set_opacity_pressure(!on, min);
+    }
+    if s.opacity_pressure() {
+        let mut min = s.min_opacity();
+        if slider_row_reset(ui, "Minimum Opacity", &mut min, 0.0, |v| egui::Slider::new(v, 0.0..=MAX_PRESSURE_MIN).max_decimals(2))
+            .on_hover_text("Stroke opacity at the lightest pen pressure, as a fraction of Stroke opacity")
+            .changed()
+        {
+            s.set_opacity_pressure(true, min);
+        }
+        ui.data_mut(|d| d.insert_temp(memory, s.min_opacity()));
     }
 }
 

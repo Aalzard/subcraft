@@ -346,6 +346,16 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
             Err(e) => state.set_status(format!("ID Color Mask: {e}"), now),
         }
     }
+    // Alt+click (a click, not an Alt+drag orbit) takes the clicked part's ID color out (#774).
+    if id_picking && alt && response.hovered() && !stencil_edit && ui.input(|i| i.pointer.primary_clicked())
+        && let (Some((layer, effect)), Some(p)) = (state.picking_id_color, pointer)
+    {
+        match state.session.unpick_id_color(layer, effect, &camera, to_screen(p)) {
+            Ok(Some(_)) => state.set_status("ID color removed. Alt+click more parts, Esc when done.", now),
+            Ok(None) => state.set_status("Nothing removed: missed the model or that part is not in the mask.", now),
+            Err(e) => state.set_status(format!("ID Color Mask: {e}"), now),
+        }
+    }
     if id_picking && response.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair); }
     // ----- ID color editor eyedropper: clicks select the ID color under the cursor --------------
     let palette_picking = !bake_mode && !state.painting && !id_picking && state.picking_id_palette;

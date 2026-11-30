@@ -1424,7 +1424,7 @@ impl SubcraftApp {
         let mut style = theme::dock_style(ui.style());
         style.tab_bar.wrap = self.state.recovery.prefs.stacked_tabs;
         // Tab and Baking mode show the views alone (Baking mode adds its own panels around them).
-        let hidden = self.state.hide_ui || self.state.bake.open;
+        let hidden = self.state.hide_ui || self.state.bake.open || self.state.fullscreen.immersive;
         let mut viewer = Viewer { state: &mut self.state, was_active: &self.active_tabs, active: HashSet::new() };
         // Tab hides the panels: only the views are laid out, in the arrangement of the full layout.
         let mut views = hidden.then(|| views_only(&self.dock));
@@ -1565,6 +1565,8 @@ impl SubcraftApp {
                 }
             }
             Action::HideUi => self.state.hide_ui = !self.state.hide_ui,
+            Action::Fullscreen => self.state.fullscreen.request = Some(crate::fullscreen::Request::ToggleFullscreen),
+            Action::Immersive => self.state.fullscreen.request = Some(crate::fullscreen::Request::ToggleImmersive),
             Action::PaintingMode => {
                 self.state.bake.open = false;
                 self.state.recovery.prefs.viewport.path_tracing = false;
@@ -2123,6 +2125,15 @@ impl SubcraftApp {
                 ui.separator();
                 if ui.add(egui::Button::new(format!("{}   {}", icons::SQUARES, tr("Hide UI"))).selected(self.state.hide_ui).shortcut_text(sc(km, Action::HideUi))).clicked() {
                     self.perform(Action::HideUi, now);
+                    ui.close();
+                }
+                if ui.add(egui::Button::new(format!("{}   Fullscreen", icons::SQUARES)).selected(ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false))).shortcut_text(sc(km, Action::Fullscreen))).clicked() {
+                    self.perform(Action::Fullscreen, now);
+                    ui.close();
+                }
+                if ui.add(egui::Button::new(format!("{}   Immersive mode", icons::SQUARES)).selected(self.state.fullscreen.immersive).shortcut_text(sc(km, Action::Immersive)))
+                    .on_hover_text("Fullscreen with only the 3D and 2D views. Press the same key again to leave.").clicked() {
+                    self.perform(Action::Immersive, now);
                     ui.close();
                 }
                 if item(ui, icons::SQUARES, tr("Reset UI"), "") {
@@ -2708,11 +2719,14 @@ impl eframe::App for SubcraftApp {
             open_shader_settings(&mut self.dock);
         }
         let bar = |fill| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(12, 0));
-        egui::Panel::top("header").exact_size(44.0).show_separator_line(false)
+        crate::fullscreen::update(&mut self.state, &ctx, ctx.input(|i| i.time));
+        // Immersive mode (#778): the views alone, without the menu bar, rail or status bar.
+        let immersive = self.state.fullscreen.immersive;
+        if !immersive { egui::Panel::top("header").exact_size(44.0).show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::BG_2()).inner_margin(egui::Margin { left: 12, right: if crate::window_frame::frameless() { 0 } else { 12 }, top: 0, bottom: 0 }))
-            .show(ui, |ui| self.header_bar(ui));
+            .show(ui, |ui| self.header_bar(ui)); }
         // Tab (Hide UI) leaves the menu bar and the views.
-        let (rail, status) = (self.state.recovery.prefs.show_tools_toolbar, self.state.recovery.prefs.show_status_bar);
+        let (rail, status) = (self.state.recovery.prefs.show_tools_toolbar && !immersive, self.state.recovery.prefs.show_status_bar && !immersive);
         if !self.state.hide_ui && status {
             egui::Panel::bottom("status").exact_size(26.0).show_separator_line(false).frame(bar(theme::BG_0())).show(ui, |ui| self.status_bar(ui));
         }

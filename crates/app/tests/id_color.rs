@@ -130,6 +130,34 @@ fn eyedropper_picks_id_colors_with_one_undo_step_each() {
     assert_eq!(s.document(), &before);
 }
 
+/// #774: Alt+click in "Pick from model" takes the clicked part's color out of the mask, in the
+/// 3D view and the 2D view, one undo step each; a part that is not in the mask changes nothing.
+#[test]
+fn alt_click_removes_the_clicked_parts_id_color() {
+    let (mut s, layer, effect) = setup();
+    let ts = s.selection().texture_set;
+    let cam = camera();
+    let (left, right) = (screen(&cam, -0.5, 0.0), screen(&cam, 0.5, 0.0));
+    s.set_mesh_maps(ts, BTreeMap::from([(MeshMapKind::Id, id_map())]));
+    let first = s.pick_id_color(layer, effect, &cam, left).unwrap().unwrap();
+    let second = s.pick_id_color(layer, effect, &cam, right).unwrap().unwrap();
+    let entries = s.history().entries().len();
+    assert_eq!(s.unpick_id_color(layer, effect, &cam, Vec2::new(1.0, 1.0)).unwrap(), None, "a miss removes nothing");
+    assert_eq!(s.unpick_id_color(layer, effect, &cam, left).unwrap(), Some(first));
+    assert_eq!(colors(&s, layer), vec![second]);
+    assert_eq!(green_texels(&mut s), 64 * 128);
+    assert_eq!(s.history().entries().len(), entries + 1);
+    assert_eq!(s.unpick_id_color(layer, effect, &cam, left).unwrap(), None, "not in the mask any more");
+    assert_eq!(s.history().entries().len(), entries + 1);
+    s.execute(Command::Undo).unwrap();
+    assert_eq!(colors(&s, layer), vec![first, second]);
+    // The 2D view: the right half of the UV square is the second ID.
+    let uv_right = (0..=10).map(|i| Vec2::new(0.55 + i as f32 * 0.04, 0.5)).find(|uv| s.id_map_color(ts, *uv) == Some(second)).expect("a texel of the second ID");
+    assert_eq!(s.unpick_id_color_uv(layer, effect, uv_right).unwrap(), Some(second));
+    assert_eq!(colors(&s, layer), vec![first]);
+    assert_eq!(s.unpick_id_color_uv(layer, effect, Vec2::new(2.0, 0.5)).unwrap(), None);
+}
+
 #[test]
 fn mask_by_id_color_shortcut_and_project_roundtrip() {
     let mut s = Session::new(primitives::plane(2.0, 2), RES);

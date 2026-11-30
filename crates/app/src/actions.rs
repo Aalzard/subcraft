@@ -122,11 +122,16 @@ pub enum Action {
     ViewLeft,
     ViewTop,
     ViewBottom,
+    /// The window covers the whole screen, over the taskbar (#778); again to leave.
+    Fullscreen,
+    /// Fullscreen with only the 3D / 2D views: no menu bar, panels, toolbars or status bar
+    /// (#778); again, or Esc, to leave.
+    Immersive,
 }
 
 impl Action {
     /// Every action, in declaration order (the tests check [`ACTIONS`] against it).
-    pub const ALL: [Action; 63] = [
+    pub const ALL: [Action; 65] = [
         Action::Undo, Action::Redo, Action::NewPaintLayer, Action::NewFillLayer, Action::NewFolder, Action::NewTextLayer, Action::DeleteLayer, Action::DuplicateLayer,
         Action::BrushTool, Action::EraserTool, Action::PenTool, Action::PolygonFillTool, Action::SmudgeTool, Action::CloneTool, Action::EyedropperTool,
         Action::BrushSmaller, Action::BrushLarger, Action::ToggleSymmetryX, Action::ToggleLazyMouse, Action::ResetCamera, Action::PerspectiveCamera,
@@ -139,6 +144,7 @@ impl Action {
         Action::ToggleSymmetry, Action::PauseEngine, Action::ProjectionTool, Action::ReimportMesh,
         Action::CloneToolAbsolute, Action::ShapeTool,
         Action::ViewFront, Action::ViewBack, Action::ViewRight, Action::ViewLeft, Action::ViewTop, Action::ViewBottom,
+        Action::Fullscreen, Action::Immersive,
     ];
 }
 
@@ -287,6 +293,8 @@ pub const ACTIONS: &[ActionInfo] = &[
     a(Action::ViewLeft, "Left View", &[Shortcut::new(true, false, true, Key::Num3)]),
     a(Action::ViewTop, "Top View", &[Shortcut::alt(Key::Num7)]),
     a(Action::ViewBottom, "Bottom View", &[Shortcut::new(true, false, true, Key::Num7)]),
+    a(Action::Fullscreen, "Fullscreen", &[Shortcut::key(Key::F11)]),
+    a(Action::Immersive, "Immersive Mode (views only)", &[Shortcut::shift(Key::F11), Shortcut::alt(Key::F11)]),
     a(Action::PerspectiveCamera, "Perspective Camera", &[Shortcut::key(Key::F5)]),
     a(Action::OrthographicCamera, "Orthographic Camera", &[Shortcut::key(Key::F6)]),
     a(Action::NextChannel, "Display Next Channel", &[Shortcut::key(Key::C)]),

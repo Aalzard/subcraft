@@ -1513,7 +1513,7 @@ fn id_color_editor(ui: &mut Ui, state: &mut UiState, layer: subcraft_core::Layer
         if id.colors.is_empty() { ui.label(RichText::new(tr("No colors picked")).font(theme::font(12.0)).color(TEXT_FAINT())); }
     });
     let active = state.picking_id_color == Some((layer, effect));
-    let label = if active { "Picking: click the model (Esc to stop)" } else { "Pick from model" };
+    let label = if active { "Picking: click to add, Alt+click to remove (Esc to stop)" } else { "Pick from model" };
     if ui.add(egui::Button::new(RichText::new(format!("{}  {label}", icons::CROSSHAIR)).font(theme::font(12.0))).selected(active))
         .on_hover_text(tr("Click parts in the 3D view to add their ID color"))
         .clicked()
