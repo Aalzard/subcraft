@@ -3,6 +3,40 @@
 What changed in SubCraft, newest first. Download the latest build from the
 [Releases page](https://github.com/Aalzard/subcraft/releases/latest).
 
+## 0.8.0 - 2026-11-30
+
+Projects saved with 0.8.0 use project schema 21, so 0.7.0 cannot open them. 0.8.0 opens older projects.
+
+### Added
+
+#### Substance archives (.sbsar)
+- Substance generators: add a .sbsar with a mask output to a layer's mask. It renders from the baked mesh maps and its parameters show in Properties.
+- Substance filters: an .sbsar that reads the channels it outputs goes on a layer's content and renders from the layers below.
+- Assets panel: Substance materials and generators from your libraries, added by click or drag. Smart masks keep Substance generators live.
+
+#### Painting and layers
+- Solo mode: Alt+click a layer to see only that layer.
+- Pen pressure can drive Stroke opacity.
+- Alt+click removes an ID color from an ID Color Mask.
+- Bigger layer colour tags.
+
+#### Workspace
+- Settings > General > Accent color sets your own accent colour in every theme, and a new Monochrome theme.
+- Fullscreen (F11) and Immersive mode (Shift+F11).
+- Portable mode: a `portable` folder next to the app keeps all settings and data there.
+- The Add effect menu and the filter and generator dropdowns are searchable.
+- MCP: layer views show Substance materials and generators with their graph and values.
+
+### Changed
+- Material finishes (Powder Coated, Grinded, Rough, Raw, Brushed, Grainy) show their surface relief in the 3D view and exported normal maps (issue #760). Galvanized spangles have visible relief.
+
+### Fixed
+- Discord invitation buttons work again.
+- Hidden layers and layers in hidden folders can no longer be painted.
+- Loading a very dense high poly for baking no longer crashes the bake preview; it shows the low poly only (issue #634).
+- With Paint across UDIM tiles, Substance generators and map-reading graph layers render from each tile's own baked maps.
+- Substance filters brought in by a smart material or a pasted layer render from their new stack.
+
 ## 0.7.0 - 2026-11-27
 
 ### Added

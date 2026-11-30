@@ -1,6 +1,6 @@
 # SubCraft — implementation progress
 
-Last updated: 2026-11-27 (0.7.0 release: batch changelog and progress notes)
+Last updated: 2026-11-30 (0.8.0 release candidate: batch changelog and progress notes)
 
 ## Decisions
 
@@ -6425,3 +6425,24 @@ pre-release smoke test. The user-facing list is the 0.7.0 section of `CHANGELOG.
 * Speedups (#745, #748) are bit-identical to the old output by test.
 * Unsigned RC: `release.yml` dispatch on main was green on Windows and Linux before this entry.
 * Left out: #677 (screen-space SSS, draft), #644, #641, #432, #428 (older open PRs).
+
+## Release 0.8.0 (2026-11-30, branch `claude/project-thread-topbrq`)
+
+Batch update, as for 0.7.0: this entry lists what merged after the v0.7.0 tag (#766 to #782) and how each
+part was checked, taken from the PR descriptions. The user-facing list is the 0.8.0 section of `CHANGELOG.md`;
+release notes are `docs/release-notes-0.8.0.md`. Version bumped to 0.8.0 (workspace `Cargo.toml` +
+`Cargo.lock`). Project schema is now 21 (was 19 in 0.7.0), so 0.7.0 cannot open 0.8.0 projects.
+
+* Merged: #766 (portable mode, Galvanized relief, searchable effect menu and pickers), #767 (bake preview with
+  oversized high poly), #768 (Substance generators as mask effects), #769 (Assets panel Substance entries,
+  live generators in smart masks), #765 (finish relief into Height), #770 (MCP Substance views), #771 (UDIM
+  per-tile Substance generators), #772 (Substance filters), #773 (Substance filters from smart materials and
+  pasted layers), #779 (accent color, Monochrome theme), #782 (fixes for issues #774 to #781: Discord buttons,
+  hidden-layer painting, opacity pressure, colour tags, Alt+click ID removal, solo mode, fullscreen and
+  Immersive mode).
+* Each PR ran its tests and, where it says so, the real app under Xvfb (screenshots in the project files:
+  `issue-theme/`, `issues-774-781/`, `issues-759-760/`, `sbsar-generators/`, `sbsar-filters/`).
+* Not yet checked on real Windows hardware: F11 fullscreen and Shift+F11 Immersive mode (Xvfb has no real
+  window manager fullscreen). To check on the RC before publishing.
+* Unsigned RC: `release.yml` dispatch on this branch (result recorded in the PR).
+* Left out: #783 (not merged), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
