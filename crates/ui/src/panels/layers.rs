@@ -16,7 +16,7 @@ use crate::icons;
 use crate::panels::shelf::{self, ShelfDrag};
 use crate::state::UiState;
 use crate::theme::{self, ACCENT, FOLDER, FOLDER_BAND, PAD, TEXT_DIM, TEXT_FAINT, TREE_LINE};
-use crate::widgets::{badge, divider, empty_state, fill_width, icon_button, striped_list_row_height, prop_row, row_text, tree_row};
+use crate::widgets::{badge, divider, empty_state, fill_width, icon_button, prop_row, row_text, tree_row};
 
 /// Line under a thumbnail whose stack has at least one effect (Painter draws it red).
 const EFFECT_LINE: egui::Color32 = egui::Color32::from_rgb(214, 86, 78);
@@ -597,6 +597,11 @@ Files: {}", ex.dir().display()));
             let mut over_mask: Option<String> = None;
             let is_text = matches!(&l.content, LayerContent::Paint(p) if p.text.is_some());
             let folder = match &l.content { LayerContent::Group(g) => Some(g.expanded), _ => None };
+            // Colour tag: the row's own, or dimmed the one of a folder around it. The tint goes
+            // under the row's content, so thumbnails keep their true colours.
+            while tags.last().is_some_and(|(d, _)| *d >= *depth) { tags.pop(); }
+            let tag = l.color.or(tags.last().map(|(_, c)| *c));
+            let tag_colors = tag.map(|t| { let [r, g, b] = t.rgb(); tag_colors(egui::Color32::from_rgb(r, g, b), l.color.is_some()) });
             let resp = ui.push_id(l.id, |ui| {
                 let content = |ui: &mut Ui| {
                 ui.add_space(*depth as f32 * INDENT);
@@ -769,20 +774,11 @@ Files: {}", ex.dir().display()));
                     opacity.on_hover_text(format!("{channel} opacity (drag). Ctrl+click: back to 100%. Right-click: apply to all channels."));
                 });
                 };
-                match folder {
-                    Some(_) => tree_row(ui, row_height, Some(FOLDER_BAND()), row_selected, egui::Sense::click_and_drag(), content),
-                    None => striped_list_row_height(ui, index, row_selected, row_height, egui::Sense::click_and_drag(), content),
-                }
+                let band = if folder.is_some() { Some(FOLDER_BAND()) } else { Some(theme::ROW_BANDS()[index % 2]) };
+                crate::widgets::list_row_tinted(ui, row_selected, egui::Sense::click_and_drag(), band, row_height, tag_colors.map(|(_, tint)| tint), content)
             }).inner;
-            // Colour tag: the row's own, or dimmed the one of a folder around it.
-            while tags.last().is_some_and(|(d, _)| *d >= *depth) { tags.pop(); }
-            let inherited = tags.last().map(|(_, c)| *c);
-            if let Some(tag) = l.color.or(inherited) {
-                let [r, g, b] = tag.rgb();
-                let own = l.color.is_some();
-                for (rect, color) in tag_shapes(resp.rect, egui::Color32::from_rgb(r, g, b), own) {
-                    ui.painter().rect_filled(rect, 0.0, color);
-                }
+            if let (Some(tag), Some((solid, _))) = (tag, tag_colors) {
+                ui.painter().rect_filled(tag_band(resp.rect), 0.0, solid);
                 if folder.is_some() { tags.push((*depth, tag)); }
             }
             // Hierarchy guides: close folders this row is outside of, tick to the parent's guide.
@@ -1408,14 +1404,18 @@ fn geometry_mask_menu(ui: &mut Ui, session: &subcraft_app::Session, clipboard: &
 /// Width of a colour tag's band at the left edge of a layer row.
 pub const TAG_BAND: f32 = 6.0;
 
-/// The shapes of a row's colour tag: a solid band at the left edge (the right edge is where the
-/// scroll bar sits, which hid the old 4 px stripe, #780) and a tint over the whole row, so a
-/// tagged row stands out while scrolling. A tag inherited from a folder is drawn fainter.
-pub fn tag_shapes(row: egui::Rect, color: egui::Color32, own: bool) -> [(egui::Rect, egui::Color32); 2] {
-    let band = egui::Rect::from_min_max(row.left_top(), egui::pos2(row.left() + TAG_BAND, row.bottom()));
-    let tint = egui::Rect::from_min_max(egui::pos2(band.right(), row.top()), row.right_bottom());
-    let (band_alpha, tint_alpha) = if own { (1.0, 0.16) } else { (0.5, 0.07) };
-    [(band, color.gamma_multiply(band_alpha)), (tint, color.gamma_multiply(tint_alpha))]
+/// A row's colour tag is a solid band at the left edge (the right edge is where the scroll bar
+/// sits, which hid the old 4 px stripe, #780) and a tint under the row's content, so a tagged
+/// row stands out while scrolling. Returns `(band, tint)`; a tag inherited from a folder is
+/// fainter.
+pub fn tag_colors(color: egui::Color32, own: bool) -> (egui::Color32, egui::Color32) {
+    let (band_alpha, tint_alpha) = if own { (1.0, 0.2) } else { (0.5, 0.08) };
+    (color.gamma_multiply(band_alpha), color.gamma_multiply(tint_alpha))
+}
+
+/// Where the tag's band goes on a row.
+pub fn tag_band(row: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(row.left_top(), egui::pos2(row.left() + TAG_BAND, row.bottom()))
 }
 
 #[cfg(test)]
@@ -1428,13 +1428,13 @@ mod tag_tests {
     fn a_colour_tag_is_a_left_band_plus_a_row_tint() {
         let row = egui::Rect::from_min_max(egui::pos2(10.0, 100.0), egui::pos2(310.0, 140.0));
         let red = egui::Color32::from_rgb(224, 82, 82);
-        let [(band, solid), (tint, wash)] = tag_shapes(row, red, true);
+        let band = tag_band(row);
+        let (solid, wash) = tag_colors(red, true);
         assert_eq!((band.left(), band.top(), band.bottom()), (row.left(), row.top(), row.bottom()), "full height, at the left edge");
         assert!(band.width() >= 6.0);
         assert_eq!(solid, red, "the row's own tag is solid");
-        assert_eq!((tint.left(), tint.right()), (band.right(), row.right()), "the tint covers the rest of the row");
-        assert!(wash.a() > 30 && wash.a() < 60, "visible but the row stays readable: {}", wash.a());
-        let [(_, faint_band), (_, faint_wash)] = tag_shapes(row, red, false);
+        assert!(wash.a() > 30 && wash.a() < 70, "visible but the row stays readable: {}", wash.a());
+        let (faint_band, faint_wash) = tag_colors(red, false);
         assert!(faint_band.a() < solid.a() && faint_wash.a() < wash.a(), "inherited tags are fainter");
     }
 }

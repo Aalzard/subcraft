@@ -494,6 +494,12 @@ fn list_row_background(ui: &mut Ui, selected: bool, sense: Sense, band: Option<C
 }
 
 fn list_row_sized(ui: &mut Ui, selected: bool, sense: Sense, band: Option<Color32>, height: f32, content: impl FnOnce(&mut Ui)) -> Response {
+    list_row_tinted(ui, selected, sense, band, height, None, content)
+}
+
+/// [`tree_row`] with a colour `tint` laid over the row's background and under its content (a
+/// layer's colour tag, #780).
+pub fn list_row_tinted(ui: &mut Ui, selected: bool, sense: Sense, band: Option<Color32>, height: f32, tint: Option<Color32>, content: impl FnOnce(&mut Ui)) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     let painter = ui.painter();
     if selected {
@@ -503,6 +509,9 @@ fn list_row_sized(ui: &mut Ui, selected: bool, sense: Sense, band: Option<Color3
         painter.rect_filled(rect, CornerRadius::ZERO, if band.is_some() { BG_3() } else { theme::BG_2() });
     } else if let Some(color) = band {
         painter.rect_filled(rect, CornerRadius::ZERO, color);
+    }
+    if let Some(tint) = tint {
+        painter.rect_filled(rect, CornerRadius::ZERO, tint);
     }
     if band.is_some() {
         // Painter splits stacked rows with a dark hairline instead of striping them.

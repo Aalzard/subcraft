@@ -59,8 +59,8 @@ pub fn update(state: &mut crate::state::UiState, ctx: &egui::Context, now: f64) 
     if state.fullscreen.immersive && now < state.fullscreen.hint_until {
         use crate::theme;
         let keys = crate::keys::native_string(state.recovery.prefs.keys().label(subcraft_app::Action::Immersive));
-        egui::Area::new(egui::Id::new("immersive_hint")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 24.0)).interactable(false).show(ctx, |ui| {
-            egui::Frame::new().fill(theme::BG_2().gamma_multiply(0.92)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+        egui::Area::new(egui::Id::new("immersive_hint")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0)).interactable(false).show(ctx, |ui| {
+            egui::Frame::new().fill(theme::BG_2()).stroke(egui::Stroke::new(1.0, theme::ACCENT())).corner_radius(6.0).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
                 ui.label(egui::RichText::new(format!("Immersive mode: {keys} to leave")).color(theme::TEXT()));
             });
         });
