@@ -111,7 +111,7 @@ fn stroke_options_command_validates_shared_preset_state_without_history_or_mid_s
 fn every_numeric_brush_setting_is_finite_and_clamped() {
     let mut session = Session::new(subcraft_mesh::primitives::cube(2.0), 64);
     let ok = BrushSettings::default();
-    let fields: [(&str, fn(&mut BrushSettings, f32)); 10] = [
+    let fields: [(&str, fn(&mut BrushSettings, f32)); 11] = [
         ("spacing", |s, v| s.spacing = v),
         ("angle_deg", |s, v| s.angle_deg = v),
         ("roundness", |s, v| s.roundness = v),
@@ -121,6 +121,7 @@ fn every_numeric_brush_setting_is_finite_and_clamped() {
         ("position_jitter", |s, v| s.position_jitter = v),
         ("pressure_size", |s, v| s.pressure_size = v),
         ("pressure_flow", |s, v| s.pressure_flow = v),
+        ("pressure_opacity", |s, v| s.pressure_opacity = v),
         ("backface_angle_deg", |s, v| s.backface_angle_deg = v),
     ];
     for (name, set) in fields {

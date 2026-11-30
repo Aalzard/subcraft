@@ -77,6 +77,7 @@ pub mod widgets;
 pub mod window_frame;
 pub mod welcome;
 pub mod community;
+pub mod fullscreen;
 
 pub mod updates;
 

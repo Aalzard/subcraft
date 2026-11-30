@@ -54,7 +54,7 @@ fn id_color_properties_show_hint_swatches_and_toggle_the_eyedropper() {
     frame(&mut state, release);
     assert_eq!(state.picking_id_color, Some((layer, effect)));
     let out = frame(&mut state, input.clone());
-    assert!(find(&out, "Picking: click the model").is_some());
+    assert!(find(&out, "Picking: click to add").is_some());
 
     // With a baked map and picked colors: no hint, one swatch per color.
     let ts = state.session.selection().texture_set;

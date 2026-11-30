@@ -1749,6 +1749,24 @@ impl IdColorMask {
         true
     }
 
+    /// Removes the picked colors that select an ID map texel of color `rgb` (#774: Alt+click a
+    /// part to take it out of the mask): every color within `tolerance` of it, or else the
+    /// nearest one whose softness still reaches it. Returns whether any was removed.
+    pub fn remove_matching(&mut self, rgb: [f32; 3]) -> bool {
+        let dist = |c: &[f32; 3]| ((c[0] - rgb[0]).powi(2) + (c[1] - rgb[1]).powi(2) + (c[2] - rgb[2]).powi(2)).sqrt();
+        let before = self.colors.len();
+        self.colors.retain(|c| dist(c) > self.tolerance);
+        if self.colors.len() < before {
+            return true;
+        }
+        let reach = self.tolerance + self.softness;
+        let nearest = self.colors.iter().enumerate().map(|(i, c)| (i, dist(c))).filter(|(_, d)| *d < reach).min_by(|a, b| a.1.total_cmp(&b.1));
+        match nearest {
+            Some((i, _)) => { self.colors.remove(i); true }
+            None => false,
+        }
+    }
+
     /// Mask value 0..1 for one ID map texel (before `invert`): 1 within `tolerance` of the
     /// nearest picked color, falling smoothly to 0 over `softness`. No colors selects nothing.
     pub fn match_value(&self, rgb: [f32; 3]) -> f32 {
@@ -2455,5 +2473,23 @@ mod tests {
         // Grayscale maps read their one value whatever is set.
         g.kind = GeneratorKind::MeshMap(MeshMapKind::Thickness);
         assert_eq!(g.mesh_map_value([0.7, 0.7, 0.7]), 0.7);
+    }
+}
+
+#[cfg(test)]
+mod id_color_remove_tests {
+    use super::IdColorMask;
+
+    #[test]
+    fn remove_matching_takes_out_the_colors_that_select_a_texel() {
+        let mut m = IdColorMask { colors: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.98, 0.01, 0.0]], ..Default::default() };
+        assert!(m.remove_matching([1.0, 0.0, 0.0]), "both reds are within tolerance");
+        assert_eq!(m.colors, vec![[0.0, 1.0, 0.0]]);
+        assert!(!m.remove_matching([0.0, 0.0, 1.0]), "a color that is not selected changes nothing");
+        assert_eq!(m.colors.len(), 1);
+        // Reached only through softness: the nearest one goes.
+        let mut soft = IdColorMask { colors: vec![[0.5, 0.5, 0.5], [0.6, 0.5, 0.5]], tolerance: 0.01, softness: 0.2, ..Default::default() };
+        assert!(soft.remove_matching([0.62, 0.5, 0.5]));
+        assert_eq!(soft.colors, vec![[0.5, 0.5, 0.5]]);
     }
 }

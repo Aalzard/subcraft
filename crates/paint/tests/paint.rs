@@ -731,6 +731,45 @@ fn pen_pressure_scales_brush_size_and_flow_but_a_mouse_is_unchanged() {
     assert!((hard - 1.0).abs() < 0.02 && (soft - 0.4).abs() < 0.05, "peak alpha {hard} vs {soft}");
 }
 
+/// Peak alpha of a stroke that goes back and forth over the same spot at a fixed pen pressure.
+fn scrub_with_pressure(settings: BrushSettings, pressure: f32) -> f32 {
+    let cam = front_camera(6.0);
+    let mut sc = Scene::new(primitives::cube(2.0), 128);
+    let mut s = Stroke::begin(&sc.ts, sc.layer, PaintTarget::Content, StrokeMode::Paint, settings, StrokeOptions::default(), &red()).unwrap();
+    s.set_pressure(pressure);
+    let mut ts = sc.ts.clone();
+    let (a, b) = (cam.project(Vec3::new(-0.1, 0.0, 1.0)).unwrap().truncate(), cam.project(Vec3::new(0.1, 0.0, 1.0)).unwrap().truncate());
+    for i in 0..12 {
+        s.add_point(&mut ts, &sc.ctx(&cam), if i % 2 == 0 { a } else { b }).unwrap();
+    }
+    sc.ts = ts;
+    let img = sc.image(ChannelKind::BaseColor).expect("painted");
+    let res = sc.ts.resolution;
+    (0..(res * res) as usize).map(|i| alpha(&img, i, res)).fold(0.0, f32::max)
+}
+
+/// #781: pen pressure on Stroke opacity. Pressure on flow only slows the build-up (scrubbing
+/// still reaches full paint); pressure on opacity caps the stroke at that pressure.
+#[test]
+fn pen_pressure_on_stroke_opacity_caps_the_stroke_however_often_it_overlaps() {
+    let base = BrushSettings { size: 20.0, hardness: 1.0, flow: 0.5, pressure_size: 0.0, ..BrushSettings::default() };
+    let flow = BrushSettings { pressure_flow: 1.0, ..base };
+    assert!(scrub_with_pressure(flow, 0.4) > 0.95, "flow pressure builds up to full");
+    let opacity = BrushSettings { pressure_opacity: 1.0, ..base };
+    let light = scrub_with_pressure(opacity, 0.4);
+    assert!((light - 0.4).abs() < 0.03, "a light touch stops at 40%: {light}");
+    let full = scrub_with_pressure(opacity, 1.0);
+    assert!(full > 0.97, "full pressure reaches full paint: {full}");
+    // Minimum Opacity 0.5: the lightest touch still reaches half.
+    let mut min_half = base;
+    min_half.set_opacity_pressure(true, 0.5);
+    let feather = scrub_with_pressure(min_half, 0.0);
+    assert!((feather - 0.5).abs() < 0.04, "minimum opacity: {feather}");
+    // Stroke opacity still caps on top of it.
+    let capped = scrub_with_pressure(BrushSettings { stroke_opacity: 0.5, ..opacity }, 0.4);
+    assert!((capped - 0.2).abs() < 0.03, "40% of a 50% stroke: {capped}");
+}
+
 /// Drag a hard round brush over the top, across the front edge and down the front of a box
 /// (`hx`, `hy`, `hz` half extents) and measure the painted strip in the unfolded plane: along
 /// the stroke's center line the coverage is one gap-free interval across the fold, and the strip

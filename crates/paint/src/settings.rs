@@ -78,9 +78,15 @@ impl StampBlend {
 
     /// Combine a stamp's coverage `a` (flow included) into the stroke coverage `c`.
     pub fn combine(self, c: f32, a: f32) -> f32 {
+        self.combine_capped(c, a, 1.0)
+    }
+
+    /// [`StampBlend::combine`] for a stamp that may build coverage only up to `cap` (pen
+    /// pressure on opacity): coverage already above the cap is left as it is.
+    pub fn combine_capped(self, c: f32, a: f32, cap: f32) -> f32 {
         match self {
-            StampBlend::Accumulate => c + a * (1.0 - c),
-            StampBlend::Lighten => c.max(a),
+            StampBlend::Accumulate => if c >= cap { c } else { c + a * (cap - c) },
+            StampBlend::Lighten => c.max(a * cap),
         }
     }
 }
@@ -179,6 +185,9 @@ pub struct BrushSettings {
     pub pressure_size: f32,
     /// How much pen pressure lowers the flow of each stamp (0 = ignored).
     pub pressure_flow: f32,
+    /// How much pen pressure lowers the stroke opacity (0 = ignored): a light touch can never
+    /// build the stroke past `stroke_opacity × pressure`, however many stamps overlap (#781).
+    pub pressure_opacity: f32,
     /// Pen tilt turns the brush toward the side the pen leans to (added to the angle).
     pub tilt_angle: bool,
     /// How much pen tilt widens the brush: at full tilt the size is `1 + tilt_size` times.
@@ -261,6 +270,7 @@ impl Default for BrushSettings {
             position_jitter_pressure: false,
             pressure_size: 1.0,
             pressure_flow: 0.0,
+            pressure_opacity: 0.0,
             tilt_angle: false,
             tilt_size: 0.0,
             tilt_flow: 0.0,
@@ -340,11 +350,13 @@ impl BrushSettings {
     /// Whether pen pressure drives the size / the flow (the toggle on the Size and Flow rows).
     pub fn size_pressure(&self) -> bool { self.pressure_size > 0.0 }
     pub fn flow_pressure(&self) -> bool { self.pressure_flow > 0.0 }
+    pub fn opacity_pressure(&self) -> bool { self.pressure_opacity > 0.0 }
 
     /// Size at zero pressure as a fraction of the size ("Minimum Size"); 1 while pressure does
     /// not drive the size.
     pub fn min_size(&self) -> f32 { 1.0 - self.pressure_size.clamp(0.0, 1.0) }
     pub fn min_flow(&self) -> f32 { 1.0 - self.pressure_flow.clamp(0.0, 1.0) }
+    pub fn min_opacity(&self) -> f32 { 1.0 - self.pressure_opacity.clamp(0.0, 1.0) }
 
     /// Switch size pressure on (keeping `min` as the minimum size, below 1) or off.
     pub fn set_size_pressure(&mut self, on: bool, min: f32) {
@@ -352,6 +364,9 @@ impl BrushSettings {
     }
     pub fn set_flow_pressure(&mut self, on: bool, min: f32) {
         self.pressure_flow = if on { 1.0 - min.clamp(0.0, MAX_PRESSURE_MIN) } else { 0.0 };
+    }
+    pub fn set_opacity_pressure(&mut self, on: bool, min: f32) {
+        self.pressure_opacity = if on { 1.0 - min.clamp(0.0, MAX_PRESSURE_MIN) } else { 0.0 };
     }
 }
 
@@ -414,6 +429,12 @@ impl BrushSettings {
     /// Flow multiplier for a pen pressure in 0..1 (1 for a mouse).
     pub fn pressure_flow_factor(&self, pressure: f32) -> f32 {
         1.0 - self.pressure_flow.clamp(0.0, 1.0) * (1.0 - pressure.clamp(MIN_PRESSURE, 1.0))
+    }
+
+    /// The most coverage a stamp may build at a pen pressure in 0..1 (1 for a mouse): the
+    /// stroke opacity's share that follows pressure.
+    pub fn pressure_opacity_factor(&self, pressure: f32) -> f32 {
+        1.0 - self.pressure_opacity.clamp(0.0, 1.0) * (1.0 - pressure.clamp(MIN_PRESSURE, 1.0))
     }
 
     /// Whether any setting reads the pen's tilt or rotation.

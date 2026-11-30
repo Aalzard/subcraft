@@ -16,7 +16,7 @@ use crate::icons;
 use crate::panels::shelf::{self, ShelfDrag};
 use crate::state::UiState;
 use crate::theme::{self, ACCENT, FOLDER, FOLDER_BAND, PAD, TEXT_DIM, TEXT_FAINT, TREE_LINE};
-use crate::widgets::{badge, divider, empty_state, fill_width, icon_button, striped_list_row_height, prop_row, row_text, tree_row};
+use crate::widgets::{badge, divider, empty_state, fill_width, icon_button, prop_row, row_text, tree_row};
 
 /// Line under a thumbnail whose stack has at least one effect (Painter draws it red).
 const EFFECT_LINE: egui::Color32 = egui::Color32::from_rgb(214, 86, 78);
@@ -500,6 +500,17 @@ Files: {}", ex.dir().display()));
     });
     ui.data_mut(|d| d.insert_temp(layer_query_id, layer_query.clone()));
     divider(ui);
+    // Solo mode (#775): say so above the list, with a way out besides Alt+click.
+    if state.session.solo() {
+        let name = state.session.selected_layer().map(|l| l.name.clone()).unwrap_or_default();
+        let exit = ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new(format!("{}  Solo: {name}", icons::EYE)).font(theme::font(11.5)).color(ACCENT()));
+            ui.small_button("Exit solo").on_hover_text("Show every layer again (or Alt+click a layer)").clicked()
+        }).inner;
+        if exit { let _ = state.session.execute(Command::SetSolo(false)); }
+        divider(ui);
+    }
 
     // Blend mode and opacity of the active channel sit on the right of every layer row.
     let active = state.active_channel;
@@ -586,6 +597,11 @@ Files: {}", ex.dir().display()));
             let mut over_mask: Option<String> = None;
             let is_text = matches!(&l.content, LayerContent::Paint(p) if p.text.is_some());
             let folder = match &l.content { LayerContent::Group(g) => Some(g.expanded), _ => None };
+            // Colour tag: the row's own, or dimmed the one of a folder around it. The tint goes
+            // under the row's content, so thumbnails keep their true colours.
+            while tags.last().is_some_and(|(d, _)| *d >= *depth) { tags.pop(); }
+            let tag = l.color.or(tags.last().map(|(_, c)| *c));
+            let tag_colors = tag.map(|t| { let [r, g, b] = t.rgb(); tag_colors(egui::Color32::from_rgb(r, g, b), l.color.is_some()) });
             let resp = ui.push_id(l.id, |ui| {
                 let content = |ui: &mut Ui| {
                 ui.add_space(*depth as f32 * INDENT);
@@ -758,19 +774,11 @@ Files: {}", ex.dir().display()));
                     opacity.on_hover_text(format!("{channel} opacity (drag). Ctrl+click: back to 100%. Right-click: apply to all channels."));
                 });
                 };
-                match folder {
-                    Some(_) => tree_row(ui, row_height, Some(FOLDER_BAND()), row_selected, egui::Sense::click_and_drag(), content),
-                    None => striped_list_row_height(ui, index, row_selected, row_height, egui::Sense::click_and_drag(), content),
-                }
+                let band = if folder.is_some() { Some(FOLDER_BAND()) } else { Some(theme::ROW_BANDS()[index % 2]) };
+                crate::widgets::list_row_tinted(ui, row_selected, egui::Sense::click_and_drag(), band, row_height, tag_colors.map(|(_, tint)| tint), content)
             }).inner;
-            // Colour tag: the row's own, or dimmed the one of a folder around it.
-            while tags.last().is_some_and(|(d, _)| *d >= *depth) { tags.pop(); }
-            let inherited = tags.last().map(|(_, c)| *c);
-            if let Some(tag) = l.color.or(inherited) {
-                let [r, g, b] = tag.rgb();
-                let color = egui::Color32::from_rgb(r, g, b);
-                let stripe = egui::Rect::from_min_max(egui::pos2(resp.rect.right() - 4.0, resp.rect.top()), resp.rect.right_bottom());
-                ui.painter().rect_filled(stripe, 0.0, if l.color.is_some() { color } else { color.gamma_multiply(0.4) });
+            if let (Some(tag), Some((solid, _))) = (tag, tag_colors) {
+                ui.painter().rect_filled(tag_band(resp.rect), 0.0, solid);
                 if folder.is_some() { tags.push((*depth, tag)); }
             }
             // Hierarchy guides: close folders this row is outside of, tick to the parent's guide.
@@ -786,7 +794,13 @@ Files: {}", ex.dir().display()));
             if rename.as_ref().is_none_or(|edit| edit.layer != l.id) && !eye_sliding(ui) {
                 resp.dnd_set_drag_payload(LayerDrag { texture_set: ts.id, layer: l.id });
             }
-            if resp.clicked() {
+            if resp.clicked() && alt {
+                // Krita's solo (#775): Alt+click shows only this layer; Alt+click again ends it.
+                let on = !state.session.solo();
+                state.multi.click(&order, l.id, Default::default());
+                cmds.push(Command::SelectLayer(Some(l.id)));
+                cmds.push(Command::SetSolo(on));
+            } else if resp.clicked() {
                 let mods = ui.input(|i| subcraft_app::multi_select::ClickMods { toggle: i.modifiers.command, range: i.modifiers.shift });
                 state.multi.click(&order, l.id, mods);
                 cmds.push(Command::SelectLayer(Some(state.multi.primary_after_click(l.id))));
@@ -1383,6 +1397,45 @@ fn geometry_mask_menu(ui: &mut Ui, session: &subcraft_app::Session, clipboard: &
     if ui.add_enabled(l.parts.is_some(), egui::Button::new("Remove (whole model)")).clicked() {
         cmds.push(Command::SetParts { layer: id, parts: None });
         ui.close();
+    }
+}
+
+
+/// Width of a colour tag's band at the left edge of a layer row.
+pub const TAG_BAND: f32 = 6.0;
+
+/// A row's colour tag is a solid band at the left edge (the right edge is where the scroll bar
+/// sits, which hid the old 4 px stripe, #780) and a tint under the row's content, so a tagged
+/// row stands out while scrolling. Returns `(band, tint)`; a tag inherited from a folder is
+/// fainter.
+pub fn tag_colors(color: egui::Color32, own: bool) -> (egui::Color32, egui::Color32) {
+    let (band_alpha, tint_alpha) = if own { (1.0, 0.2) } else { (0.5, 0.08) };
+    (color.gamma_multiply(band_alpha), color.gamma_multiply(tint_alpha))
+}
+
+/// Where the tag's band goes on a row.
+pub fn tag_band(row: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(row.left_top(), egui::pos2(row.left() + TAG_BAND, row.bottom()))
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::*;
+
+    /// #780: the tag sits at the left, away from the scroll bar, is wider than the old 4 px
+    /// stripe and tints the whole row; an inherited tag is fainter than the row's own.
+    #[test]
+    fn a_colour_tag_is_a_left_band_plus_a_row_tint() {
+        let row = egui::Rect::from_min_max(egui::pos2(10.0, 100.0), egui::pos2(310.0, 140.0));
+        let red = egui::Color32::from_rgb(224, 82, 82);
+        let band = tag_band(row);
+        let (solid, wash) = tag_colors(red, true);
+        assert_eq!((band.left(), band.top(), band.bottom()), (row.left(), row.top(), row.bottom()), "full height, at the left edge");
+        assert!(band.width() >= 6.0);
+        assert_eq!(solid, red, "the row's own tag is solid");
+        assert!(wash.a() > 30 && wash.a() < 70, "visible but the row stays readable: {}", wash.a());
+        let (faint_band, faint_wash) = tag_colors(red, false);
+        assert!(faint_band.a() < solid.a() && faint_wash.a() < wash.a(), "inherited tags are fainter");
     }
 }
 

@@ -184,6 +184,8 @@ pub struct UiState {
     pub orbit_free: Option<(f32, f32)>,
     /// Panels hidden so the views fill the window (Tab).
     pub hide_ui: bool,
+    /// Fullscreen and Immersive mode (F11, Shift+F11).
+    pub fullscreen: crate::fullscreen::Fullscreen,
     /// A plain Tab press taken from this frame's input (see `app::take_tab_press`).
     pub tab_pressed: bool,
     /// Scripted view used whenever a model is framed (`--camera`).
@@ -563,6 +565,7 @@ impl UiState {
             orbit_pivot: None,
             orbit_free: None,
             hide_ui: false,
+            fullscreen: Default::default(),
             tab_pressed: false,
             camera_view: None,
             session,

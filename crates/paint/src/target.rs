@@ -51,6 +51,8 @@ pub enum PaintError {
     NoCloneSource,
     /// The layer is an instance of another layer: strokes go into the source.
     Instance,
+    /// The layer, or a folder it is in, is hidden: strokes on it would be invisible (#776).
+    LayerHidden,
 }
 
 impl std::fmt::Display for PaintError {
@@ -66,6 +68,7 @@ impl std::fmt::Display for PaintError {
             PaintError::ResolutionMismatch => "resolution mismatch",
             PaintError::NoCloneSource => "set a clone source first: Ctrl+click the model",
             PaintError::Instance => "this layer is an instance: paint on its source layer",
+            PaintError::LayerHidden => "this layer is hidden: show it to paint on it",
         };
         f.write_str(s)
     }

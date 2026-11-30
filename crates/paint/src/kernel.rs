@@ -421,7 +421,7 @@ impl KernelInput<'_> {
             for (c, &a) in cov.iter_mut().zip(&stamp_a) {
                 let a = a * st.flow;
                 if a > 0.0 {
-                    *c = self.stamp_blend.combine(*c, a);
+                    *c = self.stamp_blend.combine_capped(*c, a, st.ceiling);
                 }
             }
         }
@@ -454,7 +454,7 @@ impl KernelInput<'_> {
             for (c, &a) in cov.iter_mut().zip(&stamp_a) {
                 let a = a * st.flow;
                 if a > 0.0 {
-                    *c = self.stamp_blend.combine(*c, a);
+                    *c = self.stamp_blend.combine_capped(*c, a, st.ceiling);
                 }
             }
         }

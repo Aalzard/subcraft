@@ -244,7 +244,7 @@ pub(crate) fn checked_brush_settings(mut settings: BrushSettings) -> Result<Brus
         settings.scatter_rotation_deg, settings.scatter_opacity_random, settings.scatter_fall,
         settings.smudge_strength, settings.smudge_carry, settings.smudge_falloff, settings.smudge_material, settings.alternate_offset,
         settings.spacing, settings.angle_deg, settings.roundness, settings.size_jitter, settings.flow_jitter, settings.angle_jitter_deg,
-        settings.position_jitter, settings.pressure_size, settings.pressure_flow, settings.backface_angle_deg].iter().any(|v| !v.is_finite()) {
+        settings.position_jitter, settings.pressure_size, settings.pressure_flow, settings.pressure_opacity, settings.backface_angle_deg].iter().any(|v| !v.is_finite()) {
         return Err(CommandError::Invalid("brush values must be finite".into()));
     }
     settings.size = settings.size.clamp(0.1, 100.0);
@@ -260,6 +260,7 @@ pub(crate) fn checked_brush_settings(mut settings: BrushSettings) -> Result<Brus
     settings.position_jitter = settings.position_jitter.clamp(0.0, 4.0);
     settings.pressure_size = settings.pressure_size.clamp(0.0, 1.0);
     settings.pressure_flow = settings.pressure_flow.clamp(0.0, 1.0);
+    settings.pressure_opacity = settings.pressure_opacity.clamp(0.0, 1.0);
     settings.backface_angle_deg = settings.backface_angle_deg.clamp(10.0, 90.0);
     settings.flow = settings.flow.clamp(0.0, 1.0);
     settings.stroke_opacity = settings.stroke_opacity.clamp(0.0, 1.0);
@@ -336,6 +337,12 @@ pub struct Session {
     hidden_sets: std::collections::BTreeSet<TextureSetId>,
     /// Texture Set List Focus mode: only the selected set is shown (view state).
     focus_set: bool,
+    /// Solo mode (#775, view state): the viewports show only the selected layer. Layer
+    /// visibility in the document is never changed, so nothing needs restoring or is saved.
+    solo: bool,
+    /// The last Solo view `(layer, source stack, view)`, reused while neither changes so its
+    /// layers stay shared and the compositor sees no change from frame to frame.
+    solo_cache: std::sync::Mutex<Option<(LayerId, TextureSet, TextureSet)>>,
     /// Selected effect of the selected layer's current domain (see [`Session::selected_effect`]).
     effect: Option<EffectId>,
     pub brush: BrushState,
@@ -466,6 +473,8 @@ impl Session {
             mask_clipboard: None,
             default_uv_scale: 1.0,
             hidden_sets: Default::default(),
+            solo: false,
+            solo_cache: Default::default(),
             focus_set: false,
             effect: None,
             brush: BrushState {
@@ -1215,6 +1224,41 @@ impl Session {
     /// Texture sets hidden in the viewport (view state). In Focus mode every set but the selected one is hidden.
     pub fn is_set_hidden(&self, ts: TextureSetId) -> bool {
         self.hidden_sets.contains(&ts) || (self.focus_set && ts != self.selection.texture_set)
+    }
+
+    /// Whether Solo mode is on (Alt+click a layer row): only the selected layer shows.
+    pub fn solo(&self) -> bool { self.solo }
+
+    /// Turn Solo mode on or off. While it is on, the selected layer (whichever it is, even a
+    /// hidden one) is the only one drawn in its texture set; the document is untouched.
+    pub fn set_solo(&mut self, on: bool) {
+        if self.solo != on {
+            self.solo = on;
+            self.revision += 1;
+        }
+    }
+
+    /// The layer Solo mode shows, with its texture set (`None` while Solo is off or nothing is selected).
+    pub fn solo_layer(&self) -> Option<(TextureSetId, LayerId)> {
+        let layer = self.selection.layer.filter(|_| self.solo)?;
+        let ts = self.doc.texture_sets.iter().find(|ts| ts.find(layer).is_some())?;
+        Some((ts.id, layer))
+    }
+
+    /// The stack the viewports draw for `ts`: the document's, or its Solo view.
+    fn view_set<'a>(cache: &std::sync::Mutex<Option<(LayerId, TextureSet, TextureSet)>>, solo: Option<(TextureSetId, LayerId)>, ts: &'a TextureSet) -> std::borrow::Cow<'a, TextureSet> {
+        let Some((_, layer)) = solo.filter(|(id, _)| *id == ts.id) else { return std::borrow::Cow::Borrowed(ts) };
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((l, source, view)) = cache.as_ref() && *l == layer && same_composite_inputs(source, ts) {
+            return std::borrow::Cow::Owned(view.clone());
+        }
+        match ts.solo_view(layer) {
+            Some(view) => {
+                *cache = Some((layer, ts.clone(), view.clone()));
+                std::borrow::Cow::Owned(view)
+            }
+            None => std::borrow::Cow::Borrowed(ts),
+        }
     }
 
     /// Whether the Texture Set List Focus mode is on.
@@ -2410,6 +2454,7 @@ impl Session {
                     self.refresh_part_view();
                 }
             }
+            Command::SetSolo(on) => self.set_solo(on),
             Command::SetTextureSetFocus(on) => {
                 if self.focus_set != on {
                     self.focus_set = on;
@@ -3131,7 +3176,8 @@ impl Session {
             | Action::PerspectiveCamera | Action::OrthographicCamera | Action::NextChannel | Action::PrevChannel | Action::DisplayMaterial
             | Action::NewProject | Action::Quit | Action::Save | Action::SaveAs | Action::OpenProject | Action::Export | Action::Bake
             | Action::TogglePathTracing | Action::SelectAllLayers | Action::ReimportMesh | Action::CloneToolAbsolute | Action::ShapeTool
-            | Action::ViewFront | Action::ViewBack | Action::ViewRight | Action::ViewLeft | Action::ViewTop | Action::ViewBottom => return Ok(false),
+            | Action::ViewFront | Action::ViewBack | Action::ViewRight | Action::ViewLeft | Action::ViewTop | Action::ViewBottom
+            | Action::Fullscreen | Action::Immersive => return Ok(false),
         }
         Ok(true)
     }
@@ -3149,6 +3195,10 @@ impl Session {
         // A clone stroke without a source fails to start; it must not leave a new empty layer and
         // an undo step behind.
         if self.brush.mode == StrokeMode::Clone && self.clone_source.is_none() {
+            return None;
+        }
+        // A hidden layer refuses the stroke instead of growing a new layer next to it.
+        if self.selection.layer.is_some_and(|l| !self.selected_texture_set().is_shown(l)) {
             return None;
         }
         let paintable = self.selected_layer().is_some_and(|l| matches!(&l.content, subcraft_doc::LayerContent::Paint(p) if p.path.is_none() && p.text.is_none()));
@@ -3218,6 +3268,10 @@ impl Session {
         if self.quick_mask_editing() {
             return None;
         }
+        // Painter: no strokes on a hidden layer or inside a hidden folder (#776).
+        if self.selection.layer.is_some_and(|l| !self.selected_texture_set().is_shown(l)) {
+            return Some(PaintError::LayerHidden);
+        }
         let paintable = self.selected_layer().is_some_and(|l| matches!(&l.content, subcraft_doc::LayerContent::Paint(p) if p.path.is_none() && p.text.is_none()));
         if self.brush.target == PaintTarget::Content && mode != StrokeMode::Erase && !paintable {
             // A new paint layer takes the stroke: only the brush channels can stop it.
@@ -3258,6 +3312,9 @@ impl Session {
         let layer = self.selection.layer.ok_or(PaintError::LayerNotFound)?;
         if self.instance_locked(layer) {
             return Err(PaintError::Instance);
+        }
+        if !self.selected_texture_set().is_shown(layer) {
+            return Err(PaintError::LayerHidden);
         }
         // Before anything below changes the document: a refused stroke leaves no trace.
         if self.brush.mode == StrokeMode::Clone {
@@ -4157,7 +4214,9 @@ impl Session {
             }
         }
         let mut out = Vec::new();
+        let solo = self.solo_layer();
         for ts in &self.doc.texture_sets {
+            let ts = &*Self::view_set(&self.solo_cache, solo, ts);
             let geo = self.scene.geometry.get(ts.material_slot, ts.resolution);
             let maps = self.mesh_maps.get(&ts.id).unwrap_or(&self.no_maps);
             let ctx = EvalContext { geometry: &geo, resources: &self.resources, mesh_maps: maps };
@@ -4175,10 +4234,11 @@ impl Session {
     /// The document, geometry or mesh maps differ from what the worker last received.
     fn composite_inputs_changed(&self) -> bool {
         let Some(last) = &self.submitted else { return true };
+        let solo = self.solo_layer();
         !self.invalidated.is_empty()
             || last.sets.len() != self.doc.texture_sets.len()
             || last.sets.iter().zip(&self.doc.texture_sets).any(|(s, ts)| {
-                !same_composite_inputs(&s.texture_set, ts) || !Arc::ptr_eq(&s.geometry, &self.scene.geometry.get(ts.material_slot, ts.resolution))
+                !same_composite_inputs(&s.texture_set, &Self::view_set(&self.solo_cache, solo, ts)) || !Arc::ptr_eq(&s.geometry, &self.scene.geometry.get(ts.material_slot, ts.resolution))
             })
     }
 
@@ -4189,12 +4249,13 @@ impl Session {
         if !self.composite_inputs_changed() {
             return;
         }
+        let solo = self.solo_layer();
         let sets = self
             .doc
             .texture_sets
             .iter()
             .map(|ts| SetSnapshot {
-                texture_set: ts.clone(),
+                texture_set: Self::view_set(&self.solo_cache, solo, ts).into_owned(),
                 geometry: self.scene.geometry.get(ts.material_slot, ts.resolution),
                 mesh_maps: self.mesh_maps.get(&ts.id).cloned().unwrap_or_default(),
                 preview_geometry: subcraft_compositor::preview_resolution(ts.resolution).map(|r| self.scene.geometry.get(ts.material_slot, r)),
@@ -4219,6 +4280,11 @@ impl Session {
         self.shown.retain(|id, _| doc.texture_set(*id).is_some());
         if !out.is_empty() { self.composite_generation += 1; }
         out
+    }
+
+    /// Exports write the real stack, never a Solo view: Solo ends first.
+    fn end_solo_for_export(&mut self) {
+        self.set_solo(false);
     }
 
     /// Base name for exported files: the project file name, else the mesh name.
@@ -4253,6 +4319,7 @@ impl Session {
 
     /// Files an export with `settings` would write (checked maps only).
     pub fn export_plan(&mut self, settings: &subcraft_export::ExportSettings) -> Vec<(String, String)> {
+        self.end_solo_for_export();
         self.update_composites();
         let settings = self.effective_export_settings(settings);
         let name = self.export_name();
@@ -4262,6 +4329,7 @@ impl Session {
 
     /// Every map the template offers per texture set, with its checkbox state.
     pub fn export_choices(&mut self, settings: &subcraft_export::ExportSettings) -> Vec<subcraft_export::PlannedFile> {
+        self.end_solo_for_export();
         self.update_composites();
         let settings = self.effective_export_settings(settings);
         let name = self.export_name();
@@ -4309,6 +4377,7 @@ impl Session {
 
     /// Export every texture set's composite through `settings` into `dir`.
     pub fn export_textures(&mut self, dir: &Path, settings: &subcraft_export::ExportSettings) -> Result<Vec<PathBuf>, String> {
+        self.end_solo_for_export();
         self.update_composites();
         let settings = self.effective_export_settings(settings);
         let name = self.export_name();
@@ -4319,6 +4388,7 @@ impl Session {
     /// Export what the 2D view shows (`view`) for the selected texture set as one image, using
     /// the normal export settings (file format, padding). Returns the written file.
     pub fn export_view_2d(&mut self, dir: &Path, view: subcraft_export::View2d, settings: &subcraft_export::ExportSettings) -> Result<Vec<PathBuf>, String> {
+        self.end_solo_for_export();
         self.update_composites();
         let mut settings = self.effective_export_settings(settings);
         settings.template = subcraft_export::ExportTemplate::view_2d();
@@ -4335,6 +4405,7 @@ impl Session {
     /// Maps a set has not baked are skipped.
     pub fn export_baked_maps(&mut self, dir: &Path, kinds: &[subcraft_core::MeshMapKind], selected_only: bool, settings: &subcraft_export::ExportSettings) -> Result<Vec<PathBuf>, String> {
         // Export sets are listed from the composites, so they must exist (the maps themselves are raw).
+        self.end_solo_for_export();
         self.update_composites();
         let mut settings = self.effective_export_settings(settings);
         settings.selection = subcraft_export::MapSelection::default();
@@ -4356,6 +4427,7 @@ impl Session {
 
     /// Export textures plus a scene file (OBJ+MTL, glTF, GLB or USDA) into `dir`.
     pub fn export_scene(&mut self, dir: &Path, settings: &subcraft_export::ExportSettings, format: subcraft_export::scene::SceneFormat) -> Result<Vec<PathBuf>, String> {
+        self.end_solo_for_export();
         self.update_composites();
         let settings = self.effective_export_settings(settings);
         let name = self.export_name();
