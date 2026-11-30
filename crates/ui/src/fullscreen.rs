@@ -20,6 +20,8 @@ pub struct Fullscreen {
     pub was_fullscreen: bool,
     /// The "Shift+F11 to leave" hint shows until this time.
     pub hint_until: f64,
+    /// The window was maximized when fullscreen started and is maximized again when it ends.
+    pub restore_maximized: bool,
 }
 
 /// Seconds the leave hint stays up after Immersive mode starts.
@@ -48,13 +50,36 @@ impl Fullscreen {
         self.hint_until = 0.0;
         (fullscreen != self.was_fullscreen).then_some(self.was_fullscreen)
     }
+
+    /// The window commands that turn fullscreen `on` or off for a window that is `maximized`
+    /// now. With `unmaximize` set, a maximized window is restored before going fullscreen and
+    /// maximized again after: winit keeps a maximized frameless window on Windows inside the
+    /// monitor's work area, so fullscreen from maximized left a black strip where the taskbar is.
+    pub fn commands(&mut self, on: bool, maximized: bool, unmaximize: bool) -> Vec<egui::ViewportCommand> {
+        use egui::ViewportCommand::{Fullscreen, Maximized};
+        if on {
+            self.restore_maximized = unmaximize && maximized;
+            if self.restore_maximized { vec![Maximized(false), Fullscreen(true)] } else { vec![Fullscreen(true)] }
+        } else if std::mem::take(&mut self.restore_maximized) {
+            vec![Fullscreen(false), Maximized(true)]
+        } else {
+            vec![Fullscreen(false)]
+        }
+    }
+}
+
+/// Whether going fullscreen has to un-maximize the window first (see `Fullscreen::commands`).
+fn unmaximize_for_fullscreen() -> bool {
+    cfg!(windows) && crate::window_frame::frameless()
 }
 
 /// Run the pending request and draw the leave hint.
 pub fn update(state: &mut crate::state::UiState, ctx: &egui::Context, now: f64) {
-    let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
     if let Some(on) = state.fullscreen.apply(fullscreen, now) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+        for command in state.fullscreen.commands(on, maximized, unmaximize_for_fullscreen()) {
+            ctx.send_viewport_cmd(command);
+        }
     }
     if state.fullscreen.immersive && now < state.fullscreen.hint_until {
         use crate::theme;
@@ -79,6 +104,19 @@ mod tests {
         f.request = Some(Request::ToggleFullscreen);
         assert_eq!(f.apply(true, 0.0), Some(false));
         assert_eq!(f.apply(false, 0.0), None, "no request, nothing to do");
+    }
+
+    #[test]
+    fn fullscreen_from_maximized_unmaximizes_first_and_maximizes_after() {
+        use egui::ViewportCommand::{Fullscreen as Full, Maximized};
+        let mut f = Fullscreen::default();
+        assert_eq!(f.commands(true, true, true), vec![Maximized(false), Full(true)]);
+        assert_eq!(f.commands(false, false, true), vec![Full(false), Maximized(true)]);
+        // A normal window, or a platform without the problem: fullscreen alone.
+        assert_eq!(f.commands(true, false, true), vec![Full(true)]);
+        assert_eq!(f.commands(false, false, true), vec![Full(false)]);
+        assert_eq!(f.commands(true, true, false), vec![Full(true)]);
+        assert_eq!(f.commands(false, false, false), vec![Full(false)]);
     }
 
     #[test]
