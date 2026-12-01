@@ -82,7 +82,22 @@ pub fn panic_is_loss(location: &str, message: &str) -> bool {
 fn panic_is_loss_given(lost: bool, location: &str, message: &str) -> bool {
     let m = message.to_ascii_lowercase();
     let says_lost = ["device is lost", "device lost", "devicelost", "device removed", "0x887a0005", "0x887a0006", "0x887a0007"].iter().any(|n| m.contains(n));
-    location.contains("wgpu") && (lost || says_lost || m.contains("staging buffer"))
+    location.contains("wgpu") && (lost || says_lost || is_core_unwrap_of_lost(&m) || m.contains("staging buffer"))
+}
+
+/// wgpu-core's own `unwrap()` of a `DeviceError::Lost`, as in issue #786: on DX12 the first
+/// `Queue::write_buffer`/`write_texture` after a driver reset fails to open its internal command
+/// encoder and panics with "called `Result::unwrap()` on an `Err` value: Lost" (wgpu-core 30
+/// `device/queue.rs:503`). No device-lost callback has run yet, and the text never says
+/// "device", so it was written up as a crash. `m` is lower case.
+fn is_core_unwrap_of_lost(m: &str) -> bool {
+    m.trim_end().ends_with("value: lost")
+}
+
+/// The reason shown to the user for a panic that [`panic_is_loss`] accepted: wgpu-core's bare
+/// unwrap message means nothing to anyone, so it is named for what happened.
+fn panic_reason(message: &str) -> String {
+    if is_core_unwrap_of_lost(&message.to_ascii_lowercase()) { "the graphics device was lost".into() } else { message.to_string() }
 }
 
 /// What the user chose (or what happened) at the end.
@@ -145,7 +160,7 @@ pub fn set_panic_handler(handler: fn(&str)) { let _ = PANIC_HANDLER.set(handler)
 pub fn handle_panic(location: &str, message: &str) -> bool {
     if !panic_is_loss(location, message) { return false; }
     let Some(handler) = PANIC_HANDLER.get() else { return false };
-    report(message);
+    report(&panic_reason(message));
     // Someone else (the UI frame) may already be showing the dialog; then this thread just ends.
     if let Some(reason) = begin_handling() { handler(&reason); }
     true
@@ -182,6 +197,18 @@ mod tests {
         assert!(!panic_is_loss_given(true, r"crates\render\src\ray_bake.rs:250", "map accumulators: BufferAsyncError"), "a panic in our own code stays a crash report, lost device or not");
         assert!(!panic_is_loss_given(false, egui_wgpu, "attempt to subtract with overflow"));
         assert!(panic_is_loss_given(true, egui_wgpu, "anything the renderer says once the device is lost"));
+    }
+
+    #[test]
+    fn wgpu_core_unwrapping_a_lost_device_error_is_a_loss_not_a_crash_issue_786() {
+        let queue = r"C:\Users\runneradmin\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-core-30.0.1\src\device\queue.rs:503";
+        let unwrap_lost = "called `Result::unwrap()` on an `Err` value: Lost";
+        assert!(panic_is_loss_given(false, queue, unwrap_lost), "recognised before any device-lost callback ran");
+        assert!(panic_is_loss_given(false, "/home/u/.cargo/registry/src/x/wgpu-core-30.0.1/src/device/queue.rs:503", unwrap_lost));
+        assert!(!panic_is_loss_given(false, queue, "called `Result::unwrap()` on an `Err` value: OutOfMemory"), "other device errors stay crash reports");
+        assert!(!panic_is_loss_given(false, r"crates\ui\src\app.rs:10", unwrap_lost), "our own unwraps stay crash reports");
+        assert_eq!(panic_reason(unwrap_lost), "the graphics device was lost");
+        assert_eq!(panic_reason("Error in Queue::submit: Parent device is lost"), "Error in Queue::submit: Parent device is lost");
     }
 
     struct Fake { answer: bool, restart: Result<(), String>, calls: RefCell<Vec<String>> }
