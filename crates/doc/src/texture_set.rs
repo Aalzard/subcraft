@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use subcraft_core::{ChannelKind, LayerId, TextureSetId};
 
-use crate::layer::{Layer, LayerContent};
+use crate::layer::{Layer, LayerContent, LayerKind};
 
 /// Storage/export precision of a channel (internal working storage is always f16).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -489,6 +489,21 @@ impl TextureSet {
         n
     }
 
+    /// What the stack holds, folders and nested layers included (the layer stack's count line).
+    pub fn layer_stats(&self) -> LayerStats {
+        let mut s = LayerStats::default();
+        self.walk(|l, _| {
+            match l.kind() {
+                LayerKind::Folder => s.folders += 1,
+                LayerKind::Fill => s.fill += 1,
+                LayerKind::Paint | LayerKind::Path | LayerKind::Text => s.paint += 1,
+            }
+            s.masks += l.mask.is_some() as usize;
+            s.effects += l.content_effects.len() + l.mask.as_ref().map_or(0, |m| m.effects.len());
+        });
+        s
+    }
+
     // ----- structural edits ---------------------------------------------------------------------
 
     /// Insert at `index` within `parent` (clamped). Returns the new id.
@@ -554,6 +569,30 @@ impl TextureSet {
     }
 }
 
+/// Counts of a texture set's layer stack (see [`TextureSet::layer_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LayerStats {
+    /// Paint, path and text layers.
+    pub paint: usize,
+    pub fill: usize,
+    pub folders: usize,
+    /// Layers with a mask.
+    pub masks: usize,
+    /// Content and mask effects (filters, generators, levels, ...).
+    pub effects: usize,
+}
+
+impl LayerStats {
+    /// Paint and fill layers (folders not counted).
+    pub fn layers(&self) -> usize {
+        self.paint + self.fill
+    }
+
+    pub fn add(self, o: LayerStats) -> LayerStats {
+        LayerStats { paint: self.paint + o.paint, fill: self.fill + o.fill, folders: self.folders + o.folders, masks: self.masks + o.masks, effects: self.effects + o.effects }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +646,8 @@ mod tests {
         let q = t.insert_above(None, Layer::new_paint("Q", &tc));
         assert_eq!(t.move_to(f, Some(q), 0), Err(LayerOpError::NotAFolder));
         assert_eq!(t.layer_count(), 4);
+        let stats = t.layer_stats();
+        assert_eq!((stats.paint, stats.fill, stats.folders, stats.layers()), (2, 0, 2, 2), "nested layers count, folders apart");
     }
 
     #[test]
