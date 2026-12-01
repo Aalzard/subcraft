@@ -488,21 +488,30 @@ Files: {}", ex.dir().display()));
         // Search the stack by layer name (Painter's layer filter): matches and the folders around
         // them stay; Esc or the x clears it.
         ui.add_space(2.0);
+        // The stack's size sits at the right end of the search row (users asked where to see the
+        // layer count; Painter shows none). Same row: the list below keeps its height.
+        let doc = state.session.document();
+        let set = state.session.selected_texture_set().layer_stats();
+        let all = doc.texture_sets.iter().fold(subcraft_doc::LayerStats::default(), |a, t| a.add(t.layer_stats()));
+        let (count, details) = (layer_count_label(&set), layer_count_details(&set, &all, doc.texture_sets.len()));
         ui.horizontal(|ui| {
-            let edit = ui.add(egui::TextEdit::singleline(&mut layer_query).hint_text(tr("Search layers")).desired_width((ui.available_width() - 24.0).max(60.0)));
+            // Narrow panels keep the search field usable: the count gives way to just the number.
+            let font = theme::font(11.0);
+            let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme::TEXT_DIM()).size().x;
+            let spacing = ui.spacing().item_spacing.x;
+            let clear = if layer_query.is_empty() { 0.0 } else { 24.0 };
+            let room = ui.available_width() - clear - 2.0 * spacing;
+            let shown = if room - width(&count) >= 120.0 { count.clone() } else { set.layers().to_string() };
+            let edit_width = (room - width(&shown)).max(40.0);
+            let edit = ui.add(egui::TextEdit::singleline(&mut layer_query).hint_text(tr("Search layers")).desired_width(edit_width));
             if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 layer_query.clear();
             }
             if !layer_query.is_empty() && icon_button(ui, icons::X, "Clear the layer search").clicked() {
                 layer_query.clear();
             }
+            ui.label(RichText::new(shown).font(font).color(theme::TEXT_DIM())).on_hover_text(format!("{count}\n{details}"));
         });
-        // How big the stack is (Painter shows no count; users asked where to see it).
-        let doc = state.session.document();
-        let set = state.session.selected_texture_set().layer_stats();
-        let all = doc.texture_sets.iter().fold(subcraft_doc::LayerStats::default(), |a, t| a.add(t.layer_stats()));
-        ui.add(egui::Label::new(RichText::new(layer_count_label(&set)).font(theme::font(11.0)).color(theme::TEXT_DIM())).truncate())
-            .on_hover_text(layer_count_details(&set, &all, doc.texture_sets.len()));
     });
     ui.data_mut(|d| d.insert_temp(layer_query_id, layer_query.clone()));
     divider(ui);
