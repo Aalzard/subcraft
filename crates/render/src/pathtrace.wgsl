@@ -12,6 +12,14 @@
 // raster viewport shows them), the key light as a directional light with shadow rays, and an
 // optional gray ground disc. Russian roulette after the second bounce.
 
+// Pipeline constant: false compiles the lean variant for scenes with no extended channel (no coat,
+// sheen, anisotropy, translucency, transmission, subsurface, opacity or specular level). The full
+// shader needs about twice the registers of the plain metal/roughness one, which made the Render
+// mode several times slower on GPUs with few registers (integrated AMD, issue from 0.6.0).
+override EXTENDED: bool = true;
+// Pipeline constant: false leaves the HDRI importance sampling out (no HDRI, or switched off).
+override ENV_SAMPLING: bool = true;
+
 struct Params {
     inv_view_proj: mat4x4<f32>,
     eye: vec4<f32>,             // xyz eye, w = 1 for orthographic
@@ -338,24 +346,37 @@ fn surface(o: vec3<f32>, d: vec3<f32>, hit: Hit) -> Surface {
     s.metal = clamp(nm.a, 0.0, 1.0);
     s.emissive = eh.rgb;
 
-    let e0 = ext_texel(t_ext0, uv, layer);
-    let e1 = ext_texel(t_ext1, uv, layer);
-    let e2 = ext_texel(t_ext2, uv, layer);
     let dielectric = 1.0 - s.metal;
-    s.coat_color = clamp(vec3<f32>(e0[0], e0[1].x), vec3<f32>(0.0), vec3<f32>(1.0));
-    s.coat = clamp(e0[1].y, 0.0, 1.0);
-    s.coat_rough = clamp(e0[2].x, 0.04, 1.0);
-    s.sheen_rough = clamp(e0[2].y, 0.07, 1.0);
-    let aniso_v = e0[3];
-    s.sheen = clamp(vec3<f32>(e1[0], e1[1].x), vec3<f32>(0.0), vec3<f32>(1.0)) * clamp(e1[1].y, 0.0, 1.0);
-    s.transl = clamp(e1[2].x, 0.0, 1.0) * dielectric;
-    s.opacity = clamp(e1[2].y, 0.0, 1.0);
-    s.ior = 1.0 + clamp(e1[3].x, 0.0, 1.0);
-    s.coat_f0 = 0.08 * clamp(e1[3].y, 0.0, 1.0);
-    s.scatter_color = clamp(vec3<f32>(e2[0], e2[1].x), vec3<f32>(0.0), vec3<f32>(1.0));
-    s.scatter = clamp(e2[1].y, 0.0, 1.0) * dielectric;
-    s.trans = clamp(vec3<f32>(e2[2], e2[3].x), vec3<f32>(0.0), vec3<f32>(1.0)) * dielectric;
-    s.f0 = 0.08 * clamp(e2[3].y, 0.0, 1.0);
+    var aniso_v = vec2<f32>(0.0);
+    if (EXTENDED) {
+        let e0 = ext_texel(t_ext0, uv, layer);
+        let e1 = ext_texel(t_ext1, uv, layer);
+        let e2 = ext_texel(t_ext2, uv, layer);
+        s.coat_color = clamp(vec3<f32>(e0[0], e0[1].x), vec3<f32>(0.0), vec3<f32>(1.0));
+        s.coat = clamp(e0[1].y, 0.0, 1.0);
+        s.coat_rough = clamp(e0[2].x, 0.04, 1.0);
+        s.sheen_rough = clamp(e0[2].y, 0.07, 1.0);
+        aniso_v = e0[3];
+        s.sheen = clamp(vec3<f32>(e1[0], e1[1].x), vec3<f32>(0.0), vec3<f32>(1.0)) * clamp(e1[1].y, 0.0, 1.0);
+        s.transl = clamp(e1[2].x, 0.0, 1.0) * dielectric;
+        s.opacity = clamp(e1[2].y, 0.0, 1.0);
+        s.ior = 1.0 + clamp(e1[3].x, 0.0, 1.0);
+        s.coat_f0 = 0.08 * clamp(e1[3].y, 0.0, 1.0);
+        s.scatter_color = clamp(vec3<f32>(e2[0], e2[1].x), vec3<f32>(0.0), vec3<f32>(1.0));
+        s.scatter = clamp(e2[1].y, 0.0, 1.0) * dielectric;
+        s.trans = clamp(vec3<f32>(e2[2], e2[3].x), vec3<f32>(0.0), vec3<f32>(1.0)) * dielectric;
+        s.f0 = 0.08 * clamp(e2[3].y, 0.0, 1.0);
+    } else {
+        // Channel defaults, as pathtrace_pack_ext.wgsl writes them for a set without these channels.
+        s.coat_color = vec3<f32>(1.0);
+        s.coat_rough = 0.1;
+        s.sheen_rough = 0.5;
+        s.scatter_color = vec3<f32>(1.0);
+        s.opacity = 1.0;
+        s.ior = 1.5;
+        s.coat_f0 = 0.04;
+        s.f0 = 0.04;
+    }
 
     // Height bump (same construction as the raster viewport) combined with the normal map.
     let texel = 1.0 / vec2<f32>(textureDimensions(t_emissive_height).xy);
@@ -398,7 +419,7 @@ fn surface(o: vec3<f32>, d: vec3<f32>, hit: Hit) -> Surface {
     let frame = basis(n);
     s.tx = frame[0];
     s.ty = frame[1];
-    if (s.aniso > 1e-3 && tl > 1e-12) {
+    if (EXTENDED && s.aniso > 1e-3 && tl > 1e-12) {
         let ang = 0.5 * atan2(aniso_v.y, aniso_v.x);
         let dir = tg * cos(ang) + bt * sin(ang);
         let tx = dir - n * dot(n, dir);
@@ -528,6 +549,7 @@ fn eval_bsdf(s: Surface, v: vec3<f32>, l: vec3<f32>, w: Weights) -> Lobes {
     let t = max(s.trans.x, max(s.trans.y, s.trans.z));
     let diffuse_color = s.base * (1.0 - s.metal) * (1.0 - t) * (1.0 - s.scatter);
     if (dot(s.ng, l) < 0.0) {
+        if (!EXTENDED) { return Lobes(vec3<f32>(0.0), 0.0); }
         // Translucency: diffuse light through to the other side.
         let nol = -dot(n, l);
         if (nol <= 0.0 || s.transl <= 0.0) { return Lobes(vec3<f32>(0.0), 0.0); }
@@ -562,7 +584,7 @@ fn eval_bsdf(s: Surface, v: vec3<f32>, l: vec3<f32>, w: Weights) -> Lobes {
     var fsum = (spec + diffuse) * w.under;
     var pdf = w.base / mix_total * (w.ps * pdf_spec + (1.0 - w.ps) * nol / PI);
 
-    if (w.coat > 0.0) {
+    if (EXTENDED && w.coat > 0.0) {
         let ca = s.coat_rough * s.coat_rough;
         let dc = ggx_d_aniso(hl, ca, ca);
         let cv = smith_lambda_aniso(vl, ca, ca);
@@ -571,7 +593,7 @@ fn eval_bsdf(s: Surface, v: vec3<f32>, l: vec3<f32>, w: Weights) -> Lobes {
         fsum += vec3<f32>(dc / (1.0 + cv + cl) * fc / (4.0 * nov));
         pdf += w.coat / mix_total * dc / (1.0 + cv) / (4.0 * nov);
     }
-    if (w.sheen > 0.0) {
+    if (EXTENDED && w.sheen > 0.0) {
         let sheen_under = (1.0 - s.coat * (s.coat_f0 + (1.0 - s.coat_f0) * pow(1.0 - nov, 5.0))) * mix(vec3<f32>(1.0), s.coat_color, s.coat);
         fsum += s.sheen * sheen_brdf(nol, nov, noh, s.sheen_rough) * nol * sheen_under;
         pdf += w.sheen / mix_total * nol / PI;
@@ -586,11 +608,11 @@ fn sample_mixture(s: Surface, v: vec3<f32>, w: Weights) -> vec4<f32> {
     let u = rand() * total;
     let m = mat3x3<f32>(s.tx, s.ty, s.n);
     let vl = transpose(m) * v;
-    if (u < w.coat) {
+    if (EXTENDED && u < w.coat) {
         let ca = s.coat_rough * s.coat_rough;
         return vec4<f32>(reflect(-v, m * sample_vndf(vl, ca, ca, rand(), rand())), 1.0);
     }
-    if (u < w.coat + w.sheen) {
+    if (EXTENDED && u < w.coat + w.sheen) {
         return vec4<f32>(cosine_sample(s.n), 0.0);
     }
     if (u < w.coat + w.sheen + w.base) {
@@ -602,6 +624,7 @@ fn sample_mixture(s: Surface, v: vec3<f32>, w: Weights) -> vec4<f32> {
         }
         return vec4<f32>(cosine_sample(s.n), 0.0);
     }
+    if (!EXTENDED) { return vec4<f32>(cosine_sample(s.n), 0.0); }
     return vec4<f32>(cosine_sample(-s.n), 0.0);
 }
 
@@ -609,7 +632,7 @@ fn sample_mixture(s: Surface, v: vec3<f32>, w: Weights) -> vec4<f32> {
 // see-through materials, the product of what each crossed surface passes (cut-out opacity,
 // transmission tinted by Transmissive, a little through translucent parts; no refraction).
 fn visibility(o: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
-    if (p.misc.z == 0u) {
+    if (!EXTENDED || p.misc.z == 0u) {
         return select(vec3<f32>(1.0), vec3<f32>(0.0), occluded(o, d));
     }
     var origin = o;
@@ -870,7 +893,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             } else {
                 var e = environment(d, glossy, last_rough) * throughput;
                 // MIS with the HDRI sample taken at the last surface (power heuristic).
-                if (last_pdf > 0.0 && p.view_env.w > 0.5) {
+                if (ENV_SAMPLING && last_pdf > 0.0 && p.view_env.w > 0.5) {
                     let pe = env_pdf(d);
                     e *= last_pdf * last_pdf / (last_pdf * last_pdf + pe * pe);
                 }
@@ -883,7 +906,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         } else {
             let s = surface(o, d, hit);
             // Cut-out opacity: the ray passes on unchanged (does not count as a bounce).
-            if (s.opacity < 1.0 && rand() >= s.opacity) {
+            if (EXTENDED && s.opacity < 1.0 && rand() >= s.opacity) {
                 o = s.pos - s.ng * eps;
                 skips = skips + 1u;
                 if (skips < 16u) { depth = depth - 1u; }
@@ -906,7 +929,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let mix_w = w.coat + w.sheen + w.base + w.transl;
             let total = max(mix_w + w.refract + w.sss, 1e-6);
             // HDRI light sampled by brightness, weighed against the mixture's own sampling (MIS).
-            if (p.view_env.w > 0.5 && mix_w > 0.0) {
+            if (ENV_SAMPLING && p.view_env.w > 0.5 && mix_w > 0.0) {
                 let es = sample_env();
                 if (es.w > 0.0) {
                     let b = eval_bsdf(s, v, es.xyz, w);
@@ -924,7 +947,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (depth == p.size.w) { break; }
             // Pick an event: the reflection / translucency mixture, refraction or subsurface.
             let u = rand() * total;
-            if (u < w.refract) {
+            if (EXTENDED && u < w.refract) {
                 // Rough dielectric: reflect or refract on a sampled microfacet by exact Fresnel.
                 let t = max(s.trans.x, max(s.trans.y, s.trans.z));
                 let eta = select(s.ior, 1.0 / s.ior, s.front);
@@ -959,7 +982,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
                 d = l;
                 glossy = true;
                 last_rough = s.rough;
-            } else if (u < w.refract + w.sss) {
+            } else if (EXTENDED && u < w.refract + w.sss) {
                 // Subsurface scattering: into the surface, random walk, out somewhere near.
                 let into = cosine_sample(-s.ng);
                 let mfp = max(s.scatter_color, vec3<f32>(0.01)) * p.ground_misc.w;

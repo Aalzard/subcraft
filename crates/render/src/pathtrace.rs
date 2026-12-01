@@ -97,6 +97,9 @@ pub struct PathTraceSettings {
     /// Sample the HDRI by brightness (importance sampling with MIS): far less noise from small
     /// bright lights such as the sun. Off only for comparisons.
     pub environment_sampling: bool,
+    /// Trace with the full shader even when the scene needs only a lean variant (tests compare
+    /// the two; see `TraceVariant`).
+    pub full_shader: bool,
 }
 
 impl Default for PathTraceSettings {
@@ -116,6 +119,7 @@ impl Default for PathTraceSettings {
             depth_of_field: 0.0,
             focus: 0.0,
             environment_sampling: true,
+            full_shader: false,
         }
     }
 }
@@ -143,6 +147,9 @@ pub struct PathTraceStatus {
     pub size: [u32; 2],
     /// Accumulation stopped: the sample or the time limit was reached.
     pub done: bool,
+    /// The last traced frame used the full shader (some material has an extended channel)
+    /// rather than the lean one.
+    pub full_shader: bool,
 }
 
 impl PathTraceStatus {
@@ -307,6 +314,7 @@ struct Signature {
     clear_color: Option<[f32; 3]>,
     lens: [f32; 3],
     environment_sampling: bool,
+    full_shader: bool,
     geometry: u64,
     revision: u64,
 }
@@ -567,8 +575,36 @@ fn tree_depth(nodes: &[[u32; 8]]) -> usize {
     deepest
 }
 
+/// Which compiled variant of the trace shader a frame needs (pipeline constants of
+/// pathtrace.wgsl). Code a scene cannot reach is compiled out: the full shader needs about twice
+/// the registers of the lean one and spilled on integrated AMD GPUs, where the Render mode went
+/// from ~14 to ~1 sample per second after the extended channels arrived (0.6.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct TraceVariant {
+    /// Some material has an extended channel (coat, sheen, anisotropy, translucency, transmission,
+    /// subsurface, opacity, specular level).
+    pub extended: bool,
+    /// HDRI importance sampling (an HDRI with environment sampling on).
+    pub env_sampling: bool,
+}
+
+impl TraceVariant {
+    pub(crate) fn for_scene(materials: &std::collections::HashMap<u32, GpuMaterial>, env_sampling: bool, full: bool) -> Self {
+        Self { extended: full || materials.values().any(uses_extended), env_sampling: full || env_sampling }
+    }
+
+    /// Override constants for the pipeline.
+    pub(crate) fn constants(self) -> [(&'static str, f64); 2] {
+        [("EXTENDED", self.extended as u32 as f64), ("ENV_SAMPLING", self.env_sampling as u32 as f64)]
+    }
+}
+
 pub(crate) struct PathTracer {
-    trace: wgpu::ComputePipeline,
+    trace_module: wgpu::ShaderModule,
+    trace_pipeline_layout: wgpu::PipelineLayout,
+    /// Trace pipelines compiled so far, per variant (built on first use).
+    traces: std::collections::BTreeMap<TraceVariant, wgpu::ComputePipeline>,
+    variant: TraceVariant,
     trace_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     pack: wgpu::ComputePipeline,
@@ -638,7 +674,7 @@ impl PathTracer {
                 uint_texture_entry(8),
             ],
         });
-        let trace = compute_pipeline(device, "path trace", &trace_module, "main", &[&trace_layout, &texture_layout]);
+        let trace_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("path trace"), bind_group_layouts: &[Some(&trace_layout), Some(&texture_layout)], immediate_size: 0 });
 
         let pack_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pt pack"),
@@ -723,7 +759,10 @@ impl PathTracer {
             ..Default::default()
         });
         Self {
-            trace,
+            trace_module,
+            trace_pipeline_layout,
+            traces: std::collections::BTreeMap::new(),
+            variant: TraceVariant { extended: true, env_sampling: true },
             trace_layout,
             texture_layout,
             pack,
@@ -1006,6 +1045,7 @@ impl PathTracer {
             clear_color: settings.clear_color,
             lens: [settings.depth_of_field, settings.focus, 0.0],
             environment_sampling: settings.environment_sampling,
+            full_shader: settings.full_shader,
             geometry: geometry.key,
             revision: self.revision,
         };
@@ -1107,11 +1147,25 @@ impl PathTracer {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&packed.ext_views[2]) },
             ],
         });
+        let variant = TraceVariant::for_scene(materials, settings.environment_sampling && hdri, settings.full_shader);
+        self.variant = variant;
+        if passes > 0 && !self.traces.contains_key(&variant) {
+            let constants = variant.constants();
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("path trace"),
+                layout: Some(&self.trace_pipeline_layout),
+                module: &self.trace_module,
+                entry_point: Some("main"),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
+                cache: None,
+            });
+            self.traces.insert(variant, pipeline);
+        }
         let started = Instant::now();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("path trace") });
         if passes > 0 {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("path trace"), timestamp_writes: None });
-            pass.set_pipeline(&self.trace);
+            pass.set_pipeline(&self.traces[&variant]);
             pass.set_bind_group(1, &texture_group, &[]);
             for k in 0..passes {
                 pass.set_bind_group(0, &trace_group, &[(k as u64 * self.param_stride) as u32]);
@@ -1179,6 +1233,7 @@ impl PathTracer {
             max_time_s: settings.max_time_s,
             size,
             done: render_done(settings, self.samples, self.elapsed),
+            full_shader: self.variant.extended,
         }
     }
 }

@@ -488,14 +488,29 @@ Files: {}", ex.dir().display()));
         // Search the stack by layer name (Painter's layer filter): matches and the folders around
         // them stay; Esc or the x clears it.
         ui.add_space(2.0);
+        // The stack's size sits at the right end of the search row (users asked where to see the
+        // layer count; Painter shows none). Same row: the list below keeps its height.
+        let doc = state.session.document();
+        let set = state.session.selected_texture_set().layer_stats();
+        let all = doc.texture_sets.iter().fold(subcraft_doc::LayerStats::default(), |a, t| a.add(t.layer_stats()));
+        let (count, details) = (layer_count_label(&set), layer_count_details(&set, &all, doc.texture_sets.len()));
         ui.horizontal(|ui| {
-            let edit = ui.add(egui::TextEdit::singleline(&mut layer_query).hint_text(tr("Search layers")).desired_width((ui.available_width() - 24.0).max(60.0)));
+            // Narrow panels keep the search field usable: the count gives way to just the number.
+            let font = theme::font(11.0);
+            let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme::TEXT_DIM()).size().x;
+            let spacing = ui.spacing().item_spacing.x;
+            let clear = if layer_query.is_empty() { 0.0 } else { 24.0 };
+            let room = ui.available_width() - clear - 2.0 * spacing;
+            let shown = if room - width(&count) >= 120.0 { count.clone() } else { set.layers().to_string() };
+            let edit_width = (room - width(&shown)).max(40.0);
+            let edit = ui.add(egui::TextEdit::singleline(&mut layer_query).hint_text(tr("Search layers")).desired_width(edit_width));
             if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 layer_query.clear();
             }
             if !layer_query.is_empty() && icon_button(ui, icons::X, "Clear the layer search").clicked() {
                 layer_query.clear();
             }
+            ui.label(RichText::new(shown).font(font).color(theme::TEXT_DIM())).on_hover_text(format!("{count}\n{details}"));
         });
     });
     ui.data_mut(|d| d.insert_temp(layer_query_id, layer_query.clone()));
@@ -1135,6 +1150,28 @@ fn generator_rows(ui: &mut Ui, layer: &Layer, mask: &subcraft_doc::Mask, depth: 
 }
 
 /// Indices of the names containing every word of `query` (case-insensitive), in list order.
+/// The count line under the layer search: "12 layers · 3 folders".
+pub fn layer_count_label(s: &subcraft_doc::LayerStats) -> String {
+    let n = s.layers();
+    let mut text = format!("{n} {}", if n == 1 { "layer" } else { "layers" });
+    if s.folders > 0 {
+        text += &format!(" · {} {}", s.folders, if s.folders == 1 { "folder" } else { "folders" });
+    }
+    text
+}
+
+/// Hover text of the count line: this set's breakdown and the whole project's total.
+pub fn layer_count_details(set: &subcraft_doc::LayerStats, all: &subcraft_doc::LayerStats, sets: usize) -> String {
+    let mut text = format!(
+        "This texture set: {} paint, {} fill, {} folders, {} masks, {} effects",
+        set.paint, set.fill, set.folders, set.masks, set.effects
+    );
+    if sets > 1 {
+        text += &format!("\nAll {sets} texture sets: {} layers, {} folders", all.layers(), all.folders);
+    }
+    text
+}
+
 pub fn smart_material_matches<'a>(names: impl Iterator<Item = &'a str>, query: &str) -> Vec<usize> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     names
@@ -1567,5 +1604,22 @@ mod instantiate_shortcut_tests {
         one.session.execute(Command::AddLayer(subcraft_app::NewLayer::Paint)).unwrap();
         press(&mut one);
         assert!(one.instantiate.is_none());
+    }
+}
+
+#[cfg(test)]
+mod count_tests {
+    use super::{layer_count_details, layer_count_label};
+    use subcraft_doc::LayerStats;
+
+    #[test]
+    fn count_line_names_layers_and_folders() {
+        let one = LayerStats { paint: 1, ..Default::default() };
+        assert_eq!(layer_count_label(&one), "1 layer");
+        let set = LayerStats { paint: 3, fill: 9, folders: 2, masks: 4, effects: 5 };
+        assert_eq!(layer_count_label(&set), "12 layers · 2 folders");
+        assert!(!layer_count_details(&set, &set, 1).contains("All"), "one set: no project total");
+        let all = set.add(LayerStats { fill: 30, folders: 1, ..Default::default() });
+        assert!(layer_count_details(&set, &all, 3).contains("All 3 texture sets: 42 layers, 3 folders"));
     }
 }
