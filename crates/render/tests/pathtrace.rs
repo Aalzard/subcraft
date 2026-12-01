@@ -106,6 +106,57 @@ fn white_diffuse_sphere_in_a_uniform_environment_converges_to_the_environment_ra
     assert!((0.45..=0.52).contains(&c[1]), "gray furnace {c:?}");
 }
 
+/// Scenes without extended channels trace with the lean shader (unused code compiled out: the
+/// full shader spilled registers on integrated AMD GPUs, ~14 -> ~1 sample/s). It must draw the
+/// same image as the full shader, and a set with an extended channel must get the full one.
+#[test]
+fn lean_shader_matches_the_full_shader_and_extended_channels_select_the_full_one() {
+    let _gpu = gpu_test();
+    let Some((_, device, queue)) = headless::device() else { eprintln!("no adapter: skipping"); return };
+    let mesh = primitives::uv_sphere(1.0, 48, 24);
+    let bvh = Bvh::build(&mesh);
+    let scene = PathTraceScene { mesh: &mesh, bvh: &bvh, key: 1 };
+    let mut p = params(Vec3::new(0.0, 1.0, 4.0));
+    p.light_intensity = 2.0;
+    // A sample limit: the passes per frame follow the frame time, the total must not.
+    let base = PathTraceSettings { ground: true, max_samples: 32, ..settings() };
+    let trace = |full: bool| {
+        // A fresh renderer each time: both start from the same random seed.
+        let mut r = ViewportRenderer::new(&device, &queue);
+        r.set_mesh(&device, &mesh);
+        material(&mut r, &device, &queue, [0.7, 0.3, 0.2], 0.35, 0.4);
+        let s = PathTraceSettings { full_shader: full, ..base };
+        let mut status = None;
+        for _ in 0..1000 {
+            let (_, st) = r.render_path_traced(&device, &queue, [SIZE, SIZE], &p, &scene, &s).unwrap();
+            status = Some(st);
+            if st.converged() { break; }
+        }
+        (r.path_traced_linear(&device, &queue).unwrap(), status.unwrap())
+    };
+    let (lean, lean_status) = trace(false);
+    let (full, full_status) = trace(true);
+    assert!(!lean_status.full_shader && full_status.full_shader);
+    assert_eq!((lean_status.samples, full_status.samples), (32, 32));
+    let mut worst = 0.0f32;
+    for (a, b) in lean.iter().zip(&full) {
+        for k in 0..3 {
+            worst = worst.max((a[k] - b[k]).abs() / b[k].abs().max(1e-3));
+        }
+    }
+    eprintln!("lean vs full: worst relative texel difference {worst}");
+    assert!(worst < 1e-3, "the lean shader draws another image: {worst}");
+    assert!(region_mean(&lean, SIZE / 2 - 4, SIZE / 2 - 4, 8)[0] > 0.05, "the sphere is lit");
+
+    // An extended channel (specular level) needs the full shader.
+    let mut r = ViewportRenderer::new(&device, &queue);
+    r.set_mesh(&device, &mesh);
+    material(&mut r, &device, &queue, [0.7, 0.3, 0.2], 0.35, 0.4);
+    r.upload_channel(&device, &queue, 0, ChannelKind::Specular, &solid(1, [0.8; 4]), None);
+    let (_, st) = r.render_path_traced(&device, &queue, [SIZE, SIZE], &p, &scene, &base).unwrap();
+    assert!(st.full_shader, "a set with Specular traces with the full shader");
+}
+
 #[test]
 fn traced_silhouette_matches_the_raster_viewport_and_the_ground_shows_a_shadow() {
     let _gpu = gpu_test();
