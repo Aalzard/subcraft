@@ -7,7 +7,7 @@
 //! `stages` is a list of letters (default `abcdg`): `a` full composite, `b` incremental edits,
 //! `c` open project, `d` save + load, `f` bake of the 7 mesh maps (always first when present),
 //! `g` memory, `h` layer edits (visibility, opacity, blend mode, filter parameter at the bottom / middle /
-//! top of the stack; `SUBCRAFT_BENCH_REPS` repeats per case, default 2), `i` interactive feedback
+//! top of the stack; `SUBCRAFT_BENCH_REPS` repeats per case, default 2), `j` paint dab latency on the lowest vs highest paint layer, `i` interactive feedback
 //! through the background worker (time until every stale tile was shown once, and until exact). Set `SUBCRAFT_BENCH_BAKE=<size>` to bake the maps at another size than the set.
 #![allow(unsafe_code)]
 use std::time::Instant;
@@ -282,6 +282,40 @@ fn interactive_feedback(s: &mut Session, ids: &[LayerId]) {
     }
 }
 
+/// Painting the content of the lowest and the highest paint layer, one composite per dab as the
+/// UI does per frame: time (to the exact result) of each dab's recomposite.
+fn paint_dab_latency(s: &mut Session) {
+    println!("(j) paint dab latency (ms per dab, exact composite after each dab):");
+    let paint_ids: Vec<LayerId> = {
+        let ts = &s.document().texture_sets[0];
+        let mut v = Vec::new();
+        ts.walk(|l, _| if matches!(l.content, subcraft_doc::LayerContent::Paint(_)) { v.push(l.id) });
+        v
+    };
+    let (Some(&bottom), Some(&top)) = (paint_ids.first(), paint_ids.last()) else { return };
+    for (place, id) in [("bottom", bottom), ("top", top), ("bottom", bottom)] {
+        run(s, Command::SelectLayer(Some(id)));
+        run(s, Command::SelectLayerTarget { layer: id, target: LayerTarget::Content });
+        s.brush.target = subcraft_paint::PaintTarget::Content;
+        s.brush.settings.size = 30.0;
+        s.update_composites();
+        let _ = subcraft_compositor::profile::take();
+        let mut times = Vec::new();
+        let mut tiles = 0;
+        s.begin_stroke().unwrap();
+        for i in 0..40 {
+            let t = Instant::now();
+            s.stroke_to(&camera(), Vec2::new(300.0 + 8.0 * i as f32, 500.0 + 30.0 * (i as f32 * 0.2).sin()), false).unwrap();
+            tiles += s.update_composites().iter().map(|u| u.tiles.len()).sum::<usize>();
+            times.push(ms(t));
+        }
+        s.end_stroke();
+        s.update_composites();
+        profile_dump(place);
+        println!("    {place:<6} paint layer: p50 {:.1} ms, p90 {:.1} ms per dab, {tiles} tiles", percentile(times.clone(), 50), percentile(times, 90));
+    }
+}
+
 fn percentile(mut v: Vec<f64>, p: usize) -> f64 {
     v.sort_by(f64::total_cmp);
     v[(v.len() * p / 100).min(v.len() - 1)]
@@ -427,6 +461,9 @@ fn main() {
     }
     if has('i') {
         interactive_feedback(&mut s, &ids);
+    }
+    if has('j') {
+        paint_dab_latency(&mut s);
     }
 
     // (d)/(c) save, load.
