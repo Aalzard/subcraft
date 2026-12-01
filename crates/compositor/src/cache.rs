@@ -369,7 +369,8 @@ fn collect_list(old: &[Arc<Layer>], new: &[Arc<Layer>], out: &mut BTreeSet<usize
     if old.len() != new.len() {
         return false;
     }
-    // Support of the folders above each layer (conservatively every visible one).
+    // Support of the folders and filter layers above each layer: the filters that see the stack
+    // below them (`stack_halo`; a blur on a child's own content never spreads this change).
     let mut above = vec![0u32; new.len()];
     let mut running = 0u32;
     for (i, l) in new.iter().enumerate().rev() {
@@ -378,7 +379,7 @@ fn collect_list(old: &[Arc<Layer>], new: &[Arc<Layer>], out: &mut BTreeSet<usize
         // like a folder that lets the stack through: its filters carry a change below it on too.
         let passes_through = l.blend.values().any(|b| b.mode == subcraft_doc::BlendMode::Passthrough);
         if l.visible && (l.is_folder() || passes_through) {
-            running = running.saturating_add(crate::stages::halo(std::slice::from_ref(l)));
+            running = running.saturating_add(crate::stages::stack_halo(l));
         }
     }
     for (i, (a, b)) in old.iter().zip(new).enumerate() {

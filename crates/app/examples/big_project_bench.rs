@@ -480,6 +480,11 @@ fn main() {
         let t = Instant::now();
         let ups = loaded.update_composites();
         println!("(c) first composite after open: {:.0} ms, {} tiles; open total {:.0} ms", ms(t), ups.iter().map(|u| u.tiles.len()).sum::<usize>(), ms(t) + 0.0);
+        if std::env::var_os("SUBCRAFT_BENCH_HASH").is_some() {
+            // The reopened project is composited from scratch: it must equal the incremental one.
+            let (inc, full) = (composite_hash(&s), composite_hash(&loaded));
+            println!("    incremental {inc:016x} vs reopened {full:016x}: {}", if inc == full { "equal" } else { "DIFFERENT" });
+        }
         match std::env::var_os("SUBCRAFT_BENCH_KEEP") {
             Some(keep) => { std::fs::copy(&path, keep).unwrap(); std::fs::remove_file(&path).ok(); }
             None => { std::fs::remove_file(&path).ok(); }
