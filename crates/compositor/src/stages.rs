@@ -656,6 +656,11 @@ impl<'a> Graph<'a> {
         self.only = cache.only();
         self
     }
+    /// Read and write the layers' own results through `cache` (no accumulations).
+    pub(crate) fn with_content(mut self, cache: &'a crate::prefix::ContentCache) -> Self {
+        self.mark_content(cache);
+        self
+    }
     /// Every input of a node (not only the primary one).
     fn inputs(node: &Node) -> Vec<usize> {
         match node {

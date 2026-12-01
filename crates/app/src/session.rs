@@ -4166,6 +4166,14 @@ impl Session {
         self.engine_paused
     }
 
+    /// Composite on the calling thread from now on, never through the background worker (for
+    /// benchmarks; has no effect once the worker runs).
+    pub fn composite_on_calling_thread(&mut self) {
+        if self.worker.is_none() {
+            self.inline_only = true;
+        }
+    }
+
     /// Pause or resume the incremental layer computation. While paused,
     /// [`Session::update_composites_within`] computes and publishes nothing and the pending work
     /// waits; the full [`Session::update_composites`] (export, save) still computes.

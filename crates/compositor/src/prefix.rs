@@ -78,7 +78,7 @@ impl Packed {
         out
     }
 
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         64 + self.planes.iter().map(|p| if let Plane::Full(d) = p { d.len() * 4 } else { 0 }).sum::<usize>()
     }
 }

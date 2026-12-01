@@ -306,13 +306,50 @@ fn paint_dab_latency(s: &mut Session) {
         for i in 0..40 {
             let t = Instant::now();
             s.stroke_to(&camera(), Vec2::new(300.0 + 8.0 * i as f32, 500.0 + 30.0 * (i as f32 * 0.2).sin()), false).unwrap();
-            tiles += s.update_composites().iter().map(|u| u.tiles.len()).sum::<usize>();
+            let ups = s.update_composites(); let n: usize = ups.iter().map(|u| u.tiles.len()).sum(); if std::env::var_os("SUBCRAFT_BENCH_DABS").is_some() { eprintln!("dab {i}: {n} tiles {:?}", ups.iter().flat_map(|u| u.tiles.iter().copied()).collect::<Vec<_>>()); } tiles += n;
             times.push(ms(t));
         }
         s.end_stroke();
         s.update_composites();
         profile_dump(place);
         println!("    {place:<6} paint layer: p50 {:.1} ms, p90 {:.1} ms per dab, {tiles} tiles", percentile(times.clone(), 50), percentile(times, 90));
+    }
+    // As the app paints: budgeted updates on the calling thread (the worker's slices), where the
+    // layers above a low layer come from the fast stroke preview and settle after the stroke.
+    println!("    interactive (8 ms slices, until every dirty tile was shown once):");
+    s.composite_on_calling_thread();
+    let slice = Some(std::time::Duration::from_millis(8));
+    for (place, id) in [("bottom", bottom), ("bottom", bottom), ("top", top)] {
+        run(s, Command::SelectLayer(Some(id)));
+        run(s, Command::SelectLayerTarget { layer: id, target: LayerTarget::Content });
+        s.update_composites();
+        let mut times = Vec::new();
+        let mut tiles = 0;
+        s.begin_stroke().unwrap();
+        for i in 0..40 {
+            let t = Instant::now();
+            s.stroke_to(&camera(), Vec2::new(300.0 + 8.0 * i as f32, 500.0 + 30.0 * (i as f32 * 0.2).sin()), false).unwrap();
+            loop {
+                let n: usize = s.update_composites_within(slice).iter().map(|u| u.tiles.len()).sum();
+                tiles += n;
+                if n == 0 {
+                    break;
+                }
+            }
+            times.push(ms(t));
+        }
+        s.end_stroke();
+        let t = Instant::now();
+        while s.composites_pending() {
+            s.update_composites_within(slice);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        println!(
+            "    {place:<6} paint layer: p50 {:.1} ms, p90 {:.1} ms per dab, {tiles} tiles; exact {:.0} ms after the stroke",
+            percentile(times.clone(), 50),
+            percentile(times, 90),
+            ms(t)
+        );
     }
 }
 

@@ -18,6 +18,7 @@ mod material;
 pub mod tile;
 mod util;
 mod stages;
+mod stroke;
 pub mod profile;
 pub mod worker;
 
@@ -314,6 +315,75 @@ impl Composite {
         }
         out
     }
+}
+
+impl Composite {
+    /// The stored form of one evaluated tile of a channel (`[v0, v1, v2, alpha]` texels), as the
+    /// composite stores evaluations (see [`Composite::store_tile`]).
+    pub(crate) fn encode_tile(&self, kind: ChannelKind, px: &[[f32; 4]]) -> Option<Vec<f16>> {
+        let comps = self.channels.get(&kind)?.comps();
+        let n = TILE_TEXELS * comps;
+        let mut buf = vec![0.0f32; n];
+        for (o, p) in buf.chunks_exact_mut(comps).zip(px.iter()) {
+            o.copy_from_slice(&p[..comps]);
+        }
+        let mut encoded = vec![f16::ZERO; n];
+        encoded.convert_from_f32_slice(&buf);
+        Some(encoded)
+    }
+
+    /// Store an encoded tile ([`Composite::encode_tile`]). Returns whether the texels changed.
+    pub(crate) fn store_tile(&mut self, kind: ChannelKind, t: usize, encoded: &[f16]) -> bool {
+        let Some(img) = self.channels.get_mut(&kind) else { return false };
+        let slots = img.slots_mut();
+        let (comps, fill) = (slots.comps, slots.fill);
+        let slot = &mut slots.slots[t];
+        if slot.as_ref().is_some_and(|tile| tile.data[..] == encoded[..]) {
+            return false;
+        }
+        subcraft_image::write_slot_shared(slot, comps, &fill, &encoded);
+        true
+    }
+}
+
+/// Evaluated texels per tile: every channel's `[v0, v1, v2, alpha]` accumulation.
+pub(crate) type TilePixels = Vec<(ChannelKind, Arc<Vec<[f32; 4]>>)>;
+
+/// Evaluate `tiles` of `ts` in parallel without storing them anywhere (the evaluator the
+/// composite uses: the stage graph when the set needs it, else the per-tile one). `content`
+/// lends the layers' own cached results to the graph.
+pub(crate) fn evaluate_pixels(ts: &TextureSet, ctx: &EvalContext, tiles: &[usize], content: Option<&prefix::ContentCache>) -> Vec<(usize, TilePixels)> {
+    let cache = stages::StageCache::default();
+    let graph = stages::needs_graph(&ts.layers).then(|| {
+        let g = stages::Graph::new(ts, *ctx, &cache);
+        match content {
+            Some(c) => g.with_content(c),
+            None => g,
+        }
+    });
+    let n = ctx.geometry.resolution.div_ceil(TILE_SIZE) as usize;
+    let block = block_edge();
+    let mut work = tiles.to_vec();
+    work.sort_by_key(|t| ((t / n) / block, (t % n) / block, t / n, t % n));
+    work.into_par_iter()
+        .with_max_len(1)
+        .map(|t| {
+            let values = match &graph {
+                Some(graph) => graph.tile(t),
+                None => {
+                    let geo = ctx.geometry.tile(t);
+                    let tc = TileContext {
+                        albedo_filter: ts.albedo_filter,
+                        geo: &geo,
+                        set_geometry: ctx.geometry,
+                        sample: SampleContext { resources: ctx.resources, mesh_maps: ctx.mesh_maps },
+                    };
+                    tile::evaluate_tile_local(ts, &tc).into_iter().map(|(k, p)| (k, Arc::new(p))).collect()
+                }
+            };
+            (t, values)
+        })
+        .collect()
 }
 
 /// Low-resolution texel (column or row) shown at full-resolution texel `x` of a preview stretch
