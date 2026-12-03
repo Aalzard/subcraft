@@ -3,6 +3,13 @@
 What changed in SubCraft, newest first. Download the latest build from the
 [Releases page](https://github.com/Aalzard/subcraft/releases/latest).
 
+## Unreleased
+
+### Fixed
+- Windows pen tablets: pen pressure now works with Windows Ink turned off (through WinTab, used by Wacom and
+  most other drivers). With Windows Ink on, the pen's side buttons now click where the pen is: right click
+  works again and middle click no longer lands at the old mouse position.
+
 ## 0.8.0 - 2026-11-30
 
 Projects saved with 0.8.0 use project schema 21, so 0.7.0 cannot open them. 0.8.0 opens older projects.
