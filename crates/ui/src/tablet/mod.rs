@@ -1,4 +1,7 @@
-//! Native pen tablet input on Linux (issue #82).
+//! Native pen tablet input on Linux (issue #82) and Windows.
+//!
+//! Windows (see `windows.rs`): pen pressure through WinTab for drivers with Windows Ink off, and
+//! Windows Ink pen messages mapped to hover, tip and barrel button at the pen ([`InkPen`]).
 //!
 //! winit speaks neither the Wayland tablet protocol nor XInput2 valuators, so a pen there gives
 //! no pressure, and on Wayland compositors that don't emulate a pointer for it, no clicks. Two
@@ -94,14 +97,18 @@ impl Tablet {
             }
         }
         #[cfg(windows)]
-        match windows::start(frame) {
-            Ok(()) => log::info!(target: "subcraft::input", "Windows pen tilt / rotation active"),
-            Err(e) => log::info!(target: "subcraft::input", "Windows pen tilt not available: {e}"),
+        {
+            let queue = Queue::default();
+            match windows::start(frame, ctx, queue.clone()) {
+                Ok(()) => {
+                    log::info!(target: "subcraft::input", "Windows pen input active (Windows Ink pen messages, WinTab pressure when available)");
+                    self.queue = Some(queue);
+                }
+                Err(e) => log::info!(target: "subcraft::input", "Windows pen input not available: {e}"),
+            }
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (frame, ctx);
-        #[cfg(windows)]
-        let _ = ctx;
     }
 
     /// Move the queued tablet events into this frame's input.
@@ -113,6 +120,10 @@ impl Tablet {
             self.last_pointer = Some(p);
         }
         let Some(queue) = &self.queue else { return };
+        if let Some(pen) = pen_hover() {
+            let zoom = if ctx.zoom_factor() > 0.0 { ctx.zoom_factor() } else { 1.0 };
+            buttons_to_pen(&mut raw.events, Pos2::new(pen.x / zoom, pen.y / zoom));
+        }
         let queued = std::mem::take(&mut *queue.lock().unwrap_or_else(|e| e.into_inner()));
         if queued.is_empty() {
             return;
@@ -400,6 +411,160 @@ impl X11Pen {
     }
 }
 
+// ----- Windows Ink pen (WM_POINTER) ---------------------------------------------------------------
+
+/// One pen pointer sample from a `WM_POINTER*` message, already decoded: position in window
+/// logical pixels, pressure 0..1 (`None` when the pen reports none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InkSample {
+    pub x: f32,
+    pub y: f32,
+    pub in_contact: bool,
+    /// The lower barrel button (`PEN_FLAG_BARREL`). Windows Ink reports it in hover too.
+    pub barrel: bool,
+    pub pressure: Option<f32>,
+}
+
+/// Maps Windows Ink pen samples to egui events (issue: Wacom with Windows Ink on).
+///
+/// winit turns pen pointer messages into touch events only and never calls `DefWindowProc` for
+/// them, so Windows makes no mouse messages for the pen: hover never moves egui's pointer (a
+/// mouse click the tablet driver injects, e.g. a middle click, lands where the mouse last was)
+/// and the barrel button's right click, which `DefWindowProc` would make, never comes. The
+/// Windows backend therefore takes pen pointer messages from winit and feeds them here. Hover
+/// moves the pointer, the tip is a primary press with pressure, and the barrel button is a right
+/// button press at the pen (as it is with Windows Ink off). Touching down while the barrel button
+/// is held is a right-button drag, not a stroke, like Windows Ink's own barrel + tip.
+#[derive(Debug, Default)]
+pub struct InkPen {
+    mapper: ToolMapper,
+    barrel: bool,
+    contact: bool,
+    /// This contact paints (the barrel button was up when the tip touched).
+    stroke: bool,
+}
+
+impl InkPen {
+    pub fn sample(&mut self, s: InkSample, out: &mut Vec<Event>) {
+        let m = &mut self.mapper;
+        if !m.on_window {
+            m.handle(ToolEvent::ProximityIn { on_window: true }, out);
+        }
+        m.handle(ToolEvent::Motion { x: s.x, y: s.y }, out);
+        // Hover pressure is 0; keep the contact's last force for the lift.
+        if let Some(p) = s.pressure.filter(|_| s.in_contact) {
+            m.handle(ToolEvent::Pressure(p), out);
+        }
+        if s.barrel != self.barrel {
+            self.barrel = s.barrel;
+            m.handle(ToolEvent::Button { button: PointerButton::Secondary, pressed: s.barrel }, out);
+        }
+        if s.in_contact && !self.contact {
+            self.contact = true;
+            self.stroke = !self.barrel;
+            if self.stroke {
+                m.handle(ToolEvent::Down, out);
+            }
+        } else if !s.in_contact && self.contact {
+            self.contact = false;
+            if std::mem::take(&mut self.stroke) {
+                m.handle(ToolEvent::Up, out);
+            }
+        }
+        m.handle(ToolEvent::Frame, out);
+    }
+
+    /// The pen left the window or went out of range: release whatever it held.
+    pub fn leave(&mut self, out: &mut Vec<Event>) {
+        if !self.mapper.on_window {
+            return;
+        }
+        if std::mem::take(&mut self.barrel) {
+            self.mapper.handle(ToolEvent::Button { button: PointerButton::Secondary, pressed: false }, out);
+        }
+        self.contact = false;
+        self.stroke = false;
+        self.mapper.handle(ToolEvent::ProximityOut, out);
+        self.mapper.handle(ToolEvent::Frame, out);
+    }
+
+    /// Where the pen hovers (window logical pixels), `None` when it is away.
+    pub fn hover(&self) -> Option<Pos2> {
+        self.mapper.on_window.then_some(self.mapper.pos)
+    }
+}
+
+/// Pen position (window logical pixels) while a Windows Ink pen is over the window. Mouse button
+/// events from winit get this position in `drain_into`: with Windows Ink on, a tablet driver
+/// sends some pen buttons (Wacom's middle click) as mouse clicks, and egui-winit would place them
+/// at the last *mouse* position.
+static PEN_HOVER: Mutex<Option<Pos2>> = Mutex::new(None);
+
+pub fn set_pen_hover(pos: Option<Pos2>) {
+    *PEN_HOVER.lock().unwrap_or_else(|e| e.into_inner()) = pos;
+}
+
+fn pen_hover() -> Option<Pos2> {
+    *PEN_HOVER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Move winit's mouse button events to the hovering pen (`pen` in points).
+pub fn buttons_to_pen(events: &mut [Event], pen: Pos2) {
+    for e in events {
+        if let Event::PointerButton { pos, .. } = e {
+            *pos = pen;
+        }
+    }
+}
+
+// ----- WinTab pressure -----------------------------------------------------------------------------
+
+/// Turns WinTab packets into pressure-only pen touches, for tablets whose driver gives pressure
+/// only through WinTab (Wacom and others with Windows Ink off). The pen is a plain mouse then:
+/// winit already delivers its moves and clicks (barrel buttons included), so, like the X11
+/// backend, this adds just the force. Positions are left NaN for `finish_events`.
+#[derive(Debug)]
+pub struct WintabPen {
+    max: f32,
+    down: bool,
+    pressure: f32,
+}
+
+impl WintabPen {
+    /// `max`: the device's `DVC_NPRESSURE` axis maximum.
+    pub fn new(max: u32) -> Self {
+        Self { max: max.max(1) as f32, down: false, pressure: 1.0 }
+    }
+
+    /// One packet: absolute button bits (bit 0 is the tip) and raw normal pressure.
+    pub fn packet(&mut self, buttons: u32, pressure: u32) -> Option<Event> {
+        let nan = Pos2::new(f32::NAN, f32::NAN);
+        let contact = buttons & 1 != 0 || pressure > 0;
+        let value = (pressure as f32 / self.max).clamp(0.0, 1.0);
+        match (contact, self.down) {
+            (true, false) => {
+                self.down = true;
+                self.pressure = value;
+                Some(pen_touch(TouchPhase::Start, nan, value))
+            }
+            (true, true) if value != self.pressure => {
+                self.pressure = value;
+                Some(pen_touch(TouchPhase::Move, nan, value))
+            }
+            (false, true) => self.release(),
+            _ => None,
+        }
+    }
+
+    /// End the contact (also on a mouse button release, in case WinTab's last packet is lost).
+    pub fn release(&mut self) -> Option<Event> {
+        if !std::mem::take(&mut self.down) {
+            return None;
+        }
+        Some(pen_touch(TouchPhase::End, Pos2::new(f32::NAN, f32::NAN), self.pressure))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +729,112 @@ mod tests {
         let end = pen.raw(RawKind::Release, 12, 1, &[0b100], &[0.0]).unwrap();
         assert!(matches!(end, Event::Touch { phase: TouchPhase::End, .. }));
         assert!(pen.raw(RawKind::Motion, 12, 0, &[0b100], &[900.0]).is_none(), "hover: no contact");
+    }
+
+    fn ink(x: f32, contact: bool, barrel: bool, pressure: f32) -> InkSample {
+        InkSample { x, y: 5.0, in_contact: contact, barrel, pressure: Some(pressure) }
+    }
+
+    #[test]
+    fn ink_hover_moves_the_pointer_to_the_pen() {
+        let mut pen = InkPen::default();
+        let mut out = Vec::new();
+        pen.sample(ink(10.0, false, false, 0.0), &mut out);
+        assert_eq!(out, vec![Event::PointerMoved(pos2(10.0, 5.0))]);
+        assert_eq!(pen.hover(), Some(pos2(10.0, 5.0)));
+        assert!(touches(&out).is_empty() && buttons(&out).is_empty(), "hover is no stroke");
+    }
+
+    #[test]
+    fn ink_tip_strokes_with_pressure() {
+        let mut pen = InkPen::default();
+        let mut out = Vec::new();
+        pen.sample(ink(1.0, false, false, 0.0), &mut out);
+        pen.sample(ink(1.0, true, false, 0.2), &mut out);
+        pen.sample(ink(4.0, true, false, 0.6), &mut out);
+        pen.sample(ink(4.0, false, false, 0.0), &mut out);
+        assert_eq!(buttons(&out), vec![(PointerButton::Primary, true), (PointerButton::Primary, false)]);
+        let t = touches(&out);
+        assert_eq!(t[0], (TouchPhase::Start, 0.2));
+        assert_eq!(t[1], (TouchPhase::Move, 0.6));
+        assert_eq!(t.last().unwrap().0, TouchPhase::End);
+    }
+
+    #[test]
+    fn ink_barrel_button_is_a_right_click_at_the_pen() {
+        let mut pen = InkPen::default();
+        let mut out = Vec::new();
+        pen.sample(ink(7.0, false, false, 0.0), &mut out);
+        out.clear();
+        pen.sample(ink(7.0, false, true, 0.0), &mut out);
+        pen.sample(ink(7.0, false, false, 0.0), &mut out);
+        let presses: Vec<_> = out.iter().filter_map(|e| match e {
+            Event::PointerButton { pos, button, pressed, .. } => Some((*pos, *button, *pressed)),
+            _ => None,
+        }).collect();
+        assert_eq!(presses, vec![(pos2(7.0, 5.0), PointerButton::Secondary, true), (pos2(7.0, 5.0), PointerButton::Secondary, false)]);
+    }
+
+    #[test]
+    fn ink_barrel_held_while_touching_is_a_right_drag_not_a_stroke() {
+        let mut pen = InkPen::default();
+        let mut out = Vec::new();
+        pen.sample(ink(1.0, false, true, 0.0), &mut out);
+        pen.sample(ink(1.0, true, true, 0.5), &mut out);
+        pen.sample(ink(9.0, true, true, 0.5), &mut out);
+        pen.sample(ink(9.0, false, true, 0.0), &mut out);
+        pen.sample(ink(9.0, false, false, 0.0), &mut out);
+        assert_eq!(buttons(&out), vec![(PointerButton::Secondary, true), (PointerButton::Secondary, false)]);
+        assert!(touches(&out).is_empty(), "no paint while the barrel button is held");
+    }
+
+    #[test]
+    fn ink_leaving_releases_buttons_and_hides_the_pointer() {
+        let mut pen = InkPen::default();
+        let mut out = Vec::new();
+        pen.sample(ink(1.0, false, true, 0.0), &mut out);
+        out.clear();
+        pen.leave(&mut out);
+        assert_eq!(buttons(&out), vec![(PointerButton::Secondary, false)]);
+        assert_eq!(out.last(), Some(&Event::PointerGone));
+        assert_eq!(pen.hover(), None);
+        out.clear();
+        pen.leave(&mut out);
+        assert!(out.is_empty(), "leaving twice does nothing");
+        // Coming back starts a fresh hover.
+        pen.sample(ink(2.0, true, false, 0.4), &mut out);
+        assert_eq!(touches(&out), vec![(TouchPhase::Start, 0.4)]);
+    }
+
+    #[test]
+    fn mouse_buttons_move_to_the_hovering_pen() {
+        let mut events = vec![
+            Event::PointerButton { pos: pos2(500.0, 500.0), button: PointerButton::Middle, pressed: true, modifiers: Modifiers::NONE },
+            Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+        ];
+        buttons_to_pen(&mut events, pos2(3.0, 4.0));
+        assert!(matches!(events[0], Event::PointerButton { pos, button: PointerButton::Middle, .. } if pos == pos2(3.0, 4.0)));
+    }
+
+    #[test]
+    fn wintab_packets_become_pressure_samples() {
+        let mut pen = WintabPen::new(1023);
+        assert!(pen.packet(0, 0).is_none(), "hover");
+        let start = pen.packet(1, 512).unwrap();
+        assert!(matches!(start, Event::Touch { phase: TouchPhase::Start, force: Some(f), pos, .. } if (f - 512.0 / 1023.0).abs() < 1e-6 && pos.x.is_nan()));
+        assert!(matches!(pen.packet(1, 1023).unwrap(), Event::Touch { phase: TouchPhase::Move, force: Some(f), .. } if f == 1.0));
+        assert!(pen.packet(1, 1023).is_none(), "same pressure: nothing new");
+        assert!(pen.packet(3, 1023).is_none(), "barrel button pressed mid-stroke: still the same stroke");
+        assert!(matches!(pen.packet(0, 0).unwrap(), Event::Touch { phase: TouchPhase::End, .. }));
+        assert!(pen.release().is_none(), "already released");
+        // A barrel button alone (bit 1, no pressure) is no contact.
+        assert!(pen.packet(2, 0).is_none());
+        // A lost last packet: the mouse release ends the contact.
+        pen.packet(1, 100);
+        assert!(matches!(pen.release().unwrap(), Event::Touch { phase: TouchPhase::End, .. }));
+        // finish_events gives the samples the pointer position.
+        let fin = finish_events(vec![pen.packet(1, 300).unwrap()], 1.0, Modifiers::NONE, Some(pos2(8.0, 9.0)));
+        assert!(matches!(fin[0], Event::Touch { pos, .. } if pos == pos2(8.0, 9.0)));
     }
 
     #[test]

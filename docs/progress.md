@@ -6446,3 +6446,24 @@ release notes are `docs/release-notes-0.8.0.md`. Version bumped to 0.8.0 (worksp
   window manager fullscreen). To check on the RC before publishing.
 * Unsigned RC: `release.yml` dispatch on this branch (result recorded in the PR).
 * Left out: #783 (not merged), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
+
+## Windows pen: pressure without Windows Ink, barrel buttons with it (2026-12-03, branch `claude/project-thread-754skn`)
+
+Tester report (Discord, two different Wacom tablets): with Windows Ink off there was no pressure; with
+Windows Ink on pressure worked but the barrel right click did nothing and the middle click landed at the
+last mouse position. Same problem as armorpaint#522.
+
+* Cause, Ink off: the Wacom driver sends the pen as a plain mouse and gives pressure only through WinTab,
+  which SubCraft did not read. Cause, Ink on: winit 0.30 turns `WM_POINTER` pen messages into touch events
+  and returns 0 without `DefWindowProc`, so Windows makes no mouse messages for the pen. Hover never moved
+  egui's pointer (so a driver-injected middle click used the old mouse position) and the barrel button's
+  right click, which `DefWindowProc` would make, never came.
+* `ui::tablet::windows` (wraps the window procedure, as the tilt code did): loads `Wintab32.dll` at run time
+  and opens a system context (`CXO_SYSTEM | CXO_MESSAGES`); `WT_PACKET` pressure goes through `WintabPen` as
+  pressure-only touches, like the X11 backend. Pen `WM_POINTER*` messages are taken from winit and mapped by
+  `InkPen` (hover = pointer move, tip = primary with pressure, barrel = right button at the pen, barrel held
+  while touching = right drag, no paint). winit mouse button events are moved to the hovering pen. WinTab
+  packets are ignored while Ink pen messages arrive (no double pressure). `SUBCRAFT_WINTAB=0` turns WinTab off.
+* Tested: unit tests for `InkPen`, `WintabPen`, `buttons_to_pen` (Linux); `cargo check` / `clippy` for
+  `x86_64-pc-windows-gnu`; Windows CI build. **Not tested on a real tablet** (none in the cloud); needs a
+  check with a Wacom, Ink on and off, before release.
