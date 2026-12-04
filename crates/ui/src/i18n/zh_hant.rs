@@ -48,6 +48,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("2x supersampling", "2 倍超取樣"),
     ("3D View", "3D 檢視"),
     ("3D navigation", "3D 導覽"),
+    ("Tablet input", "繪圖板輸入"),
     ("A black & white image or a logo with transparency", "黑白圖片或帶透明背景的標誌"),
     ("A full turn around the model as numbered PNG frames in a folder, and an animated GIF when ticked", "將繞模型一整圈的畫面以編號 PNG 影格存入資料夾，勾選時另存動態 GIF"),
     ("A gray floor under the model that catches its shadow", "模型下方承接陰影的灰色地面"),
