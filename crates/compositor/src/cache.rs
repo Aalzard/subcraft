@@ -42,7 +42,16 @@ pub struct CompositeCache {
     /// The channels the pending tiles are evaluated for (`None`: all): the edits since the
     /// composite was last complete only changed what these channels read.
     only: Option<BTreeSet<subcraft_core::ChannelKind>>,
+    /// The layers above the edited one as an affine function (fast stroke preview).
+    suffix: crate::stroke::Suffix,
+    /// Tiles showing the fast stroke preview: evaluated exactly once edits pause.
+    approx: BTreeSet<usize>,
+    /// When the last update with an edit ran.
+    last_edit: Option<Instant>,
 }
+
+/// How long edits must pause before previewed tiles are evaluated exactly.
+pub const SETTLE: Duration = Duration::from_millis(150);
 
 /// Result of diffing two layer trees.
 enum Dirty {
@@ -136,9 +145,34 @@ impl CompositeCache {
         self.force_all = true;
     }
 
-    /// Whether a budgeted update left tiles to evaluate (call again next frame).
+    /// Whether a budgeted update left tiles to evaluate (call again next frame), including
+    /// previewed tiles waiting for edits to pause.
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        !self.pending.is_empty() || !self.approx.is_empty()
+    }
+
+    /// Whether the next update has work now: pending tiles, or previewed ones whose edits paused.
+    /// [`CompositeCache::settle_in`] tells when the previewed ones are due otherwise.
+    pub fn has_work_now(&self) -> bool {
+        !self.pending.is_empty() || self.settle_in() == Some(Duration::ZERO)
+    }
+
+    /// Time until previewed tiles are due for their exact evaluation (`None`: there are none).
+    pub fn settle_in(&self) -> Option<Duration> {
+        if self.approx.is_empty() {
+            return None;
+        }
+        Some(self.last_edit.map_or(Duration::ZERO, |t| SETTLE.saturating_sub(t.elapsed())))
+    }
+
+    /// Tiles currently showing the fast stroke preview instead of the exact composite.
+    pub fn previewed_tiles(&self) -> usize {
+        self.approx.len()
+    }
+
+    /// (tile, channel) entries of the cached layers above a painted layer.
+    pub fn stroke_cache_len(&self) -> usize {
+        self.suffix.len()
     }
 
     /// Bring the composite fully up to date with `ts`; returns the re-evaluated tiles (sorted).
@@ -157,7 +191,27 @@ impl CompositeCache {
             (Some(last), true) => diff_lists(&last.layers, &ts.layers, ts.resolution),
             _ => Dirty::All,
         };
-        if !matches!(&dirty,Dirty::Tiles(set) if set.is_empty()) { self.stages.clear(); }
+        let edited = !matches!(&dirty, Dirty::Tiles(set) if set.is_empty());
+        if edited { self.stages.clear(); }
+        if !reusable {
+            self.suffix.clear();
+            self.approx.clear();
+        }
+        // Interactive edits of one layer below an affine stack: preview through the cached suffix.
+        let fast = match (&dirty, &self.last, budget) {
+            (Dirty::Tiles(set), Some(last), Some(_)) if !set.is_empty() && last.albedo_filter == ts.albedo_filter => {
+                crate::stroke::edited_below(&last.layers, ts)
+            }
+            _ => None,
+        };
+        // Previewed tiles get their exact evaluation once edits pause (or for a complete update).
+        let settling = !self.approx.is_empty() && fast.is_none() && (budget.is_none() || matches!(&dirty, Dirty::All) || (!edited && self.settle_in() == Some(Duration::ZERO)));
+        if settling {
+            self.pending.extend(std::mem::take(&mut self.approx));
+        }
+        if edited {
+            self.last_edit = Some(Instant::now());
+        }
         let graph_path = crate::stages::needs_graph(&ts.layers);
         let everything = !reusable || self.last.as_ref().is_some_and(|l| l.albedo_filter != ts.albedo_filter);
         // A parameter change that only some channels read (one channel's blend or fill).
@@ -183,7 +237,7 @@ impl CompositeCache {
                 prev.extend(kinds);
                 prev
             }),
-            (Dirty::Tiles(set), _) if set.is_empty() && had_pending => self.only.take(),
+            (Dirty::Tiles(set), _) if set.is_empty() && had_pending && !settling => self.only.take(),
             _ => None,
         };
         if self.only.as_ref().is_some_and(|only| ts.channel_kinds().all(|k| only.contains(&k))) {
@@ -198,7 +252,19 @@ impl CompositeCache {
         let threads = rayon::current_num_threads().max(1);
         // Newest edits first: a small fresh change (a brush stroke) is evaluated at once, even
         // while tiles of an earlier whole-texture change are still pending or the budget is spent.
+        let mut previewed = Vec::new();
+        let mut stale_before = BTreeSet::new();
+        let old_layers: Vec<Arc<Layer>> = self.last.as_ref().map(|l| l.layers.clone()).unwrap_or_default();
         let fresh: Vec<usize> = match dirty {
+            Dirty::Tiles(set) if fast.is_some() => {
+                for t in &set {
+                    if self.pending.remove(t) {
+                        stale_before.insert(*t);
+                    }
+                }
+                previewed = set.into_iter().collect();
+                Vec::new()
+            }
             Dirty::Tiles(set) if set.len() <= threads * 8 => {
                 for t in &set {
                     self.pending.remove(t);
@@ -220,6 +286,24 @@ impl CompositeCache {
         let start = Instant::now();
         let mut evaluated = Vec::new();
         let mut batches = 0;
+        let mut fresh = fresh;
+        if let Some(edit) = &fast {
+            // A tile not evaluated for the last state shows something older: evaluate it exactly.
+            let (stale, previewed): (Vec<usize>, Vec<usize>) = previewed.into_iter().partition(|t| stale_before.contains(t));
+            let (changed, mut exact) = crate::stroke::preview(composite, ts, &old_layers, ctx, edit, &previewed, &mut self.suffix, &self.prefix.content);
+            exact.extend(stale);
+            exact.sort_unstable();
+            for (kind, tiles) in changed {
+                self.changed.entry(kind).or_default().extend(tiles);
+            }
+            self.approx.extend(previewed.iter().copied().filter(|t| exact.binary_search(t).is_err()));
+            evaluated.extend(previewed.iter().copied().filter(|t| exact.binary_search(t).is_err()));
+            fresh = exact;
+        }
+        for t in &fresh {
+            self.approx.remove(t);
+            self.suffix.forget(*t);
+        }
         if !fresh.is_empty() {
             for (kind, tiles) in composite.evaluate_tiles_with_stages(ts, ctx, &fresh, &self.stages, Some((&self.prefix, &self.plan))) {
                 self.changed.entry(kind).or_default().extend(tiles);
@@ -251,6 +335,10 @@ impl CompositeCache {
             };
             let t0 = Instant::now();
             let changed = composite.evaluate_tiles_with_stages(ts, ctx, &batch, &self.stages, Some((&self.prefix, &self.plan)));
+            for t in &batch {
+                self.approx.remove(t);
+                self.suffix.forget(*t);
+            }
             let per_tile = t0.elapsed().as_secs_f64() * 1e3 / batch.len() as f64;
             self.tile_ms = if self.tile_ms > 0.0 { self.tile_ms * 0.7 + per_tile * 0.3 } else { per_tile };
             for (kind, tiles) in changed {
@@ -369,7 +457,8 @@ fn collect_list(old: &[Arc<Layer>], new: &[Arc<Layer>], out: &mut BTreeSet<usize
     if old.len() != new.len() {
         return false;
     }
-    // Support of the folders above each layer (conservatively every visible one).
+    // Support of the folders and filter layers above each layer: the filters that see the stack
+    // below them (`stack_halo`; a blur on a child's own content never spreads this change).
     let mut above = vec![0u32; new.len()];
     let mut running = 0u32;
     for (i, l) in new.iter().enumerate().rev() {
@@ -378,7 +467,7 @@ fn collect_list(old: &[Arc<Layer>], new: &[Arc<Layer>], out: &mut BTreeSet<usize
         // like a folder that lets the stack through: its filters carry a change below it on too.
         let passes_through = l.blend.values().any(|b| b.mode == subcraft_doc::BlendMode::Passthrough);
         if l.visible && (l.is_folder() || passes_through) {
-            running = running.saturating_add(crate::stages::halo(std::slice::from_ref(l)));
+            running = running.saturating_add(crate::stages::stack_halo(l));
         }
     }
     for (i, (a, b)) in old.iter().zip(new).enumerate() {

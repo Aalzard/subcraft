@@ -330,7 +330,12 @@ fn run(shared: &Shared, pool: &rayon::ThreadPool) {
                 if working {
                     break false;
                 }
-                st = shared.changed.wait(st).unwrap_or_else(|e| e.into_inner());
+                // Tiles showing the fast stroke preview are evaluated exactly once edits pause.
+                match caches.values().filter_map(CompositeCache::settle_in).min() {
+                    Some(due) if due.is_zero() => break false,
+                    Some(due) => st = shared.changed.wait_timeout(st, due).unwrap_or_else(|e| e.into_inner()).0,
+                    None => st = shared.changed.wait(st).unwrap_or_else(|e| e.into_inner()),
+                }
             }
         };
         let (generation, snap) = current.as_ref().expect("a snapshot was taken");
@@ -467,7 +472,7 @@ fn run(shared: &Shared, pool: &rayon::ThreadPool) {
                 out.push((id, Published { composite, tiles, changed }));
             }
         });
-        working = caches.values().any(CompositeCache::has_pending);
+        working = caches.values().any(CompositeCache::has_work_now);
         let mut st = shared.lock();
         for (id, p) in out {
             match st.published.get_mut(&id) {
@@ -477,7 +482,8 @@ fn run(shared: &Shared, pool: &rayon::ThreadPool) {
                 }
             }
         }
-        let idle = !working && st.next.is_none();
+        // Idle means exact: previewed stroke tiles still wait for their evaluation.
+        let idle = !working && st.next.is_none() && caches.values().all(|c| c.settle_in().is_none());
         if idle {
             st.done = *generation;
         }
