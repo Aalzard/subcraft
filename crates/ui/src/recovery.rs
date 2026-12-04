@@ -84,6 +84,8 @@ pub struct Preferences {
     pub only_selected_set_painting: bool,
     /// Mouse navigation of the 3D view.
     pub nav_scheme: crate::nav::NavScheme,
+    /// Windows: which pen API gives the pressure (Windows Ink, Wintab, or Automatic).
+    pub tablet_api: crate::tablet::TabletApi,
     /// Orbit around the point of the model under the cursor (as Painter does) instead of the
     /// centre of the view.
     pub orbit_around_cursor: bool,
@@ -186,6 +188,7 @@ impl Default for Preferences {
             extra_bake_gpus: Vec::new(),
             only_selected_set_painting: false,
             nav_scheme: Default::default(),
+            tablet_api: Default::default(),
             orbit_around_cursor: true,
             camera_speed: Default::default(),
             materials_pack: String::new(),
@@ -408,6 +411,7 @@ fn ago(t: std::time::SystemTime) -> String {
 /// File / Edit → Preferences. UI size is the first setting and applies without a restart.
 pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
     let graphics = &mut state.graphics;
+    let tablet_status = state.tablet.status();
     let rec = &mut state.recovery;
     if !rec.show_prefs {
         return;
@@ -498,6 +502,9 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
         });
         for (what, how) in rec.prefs.nav_scheme.help() {
             ui.label(RichText::new(format!("{what}: {how}")).small().color(TEXT_DIM()));
+        }
+        if cfg!(windows) {
+            tablet_api_row(ui, &mut rec.prefs, tablet_status.as_deref());
         }
         general_view_settings(ui, &mut rec.prefs);
         pref_check(ui, &mut rec.prefs.orbit_around_cursor, PREF_DEFAULTS.orbit_around_cursor, "Orbit around the point under the cursor")
@@ -629,6 +636,22 @@ fn bake_gpu_list(ui: &mut egui::Ui, p: &mut Preferences) {
             subcraft_mesh::ray_batch::set_extra_ray_devices(p.extra_bake_gpus.clone());
         }
     });
+}
+
+/// Windows: Tablet input (which pen API gives the pressure) and whether Wintab is open.
+fn tablet_api_row(ui: &mut egui::Ui, p: &mut Preferences, status: Option<&str>) {
+    ui.horizontal(|ui| {
+        let l = crate::reset_row::label(ui, tr("Tablet input"));
+        let r = egui::ComboBox::from_id_salt("tablet_api").selected_text(tr(p.tablet_api.label())).show_ui(ui, |ui| {
+            for api in crate::tablet::TabletApi::ALL {
+                ui.selectable_value(&mut p.tablet_api, api, tr(api.label())).on_hover_text(tr(api.tip()));
+            }
+        }).response.on_hover_text(tr(p.tablet_api.tip()));
+        crate::reset_row::reset(ui, &l, &r, &mut p.tablet_api, &PREF_DEFAULTS.tablet_api);
+    });
+    if let Some(status) = status {
+        ui.label(RichText::new(status).small().color(TEXT_DIM()));
+    }
 }
 
 fn general_view_settings(ui: &mut egui::Ui, p: &mut Preferences) {

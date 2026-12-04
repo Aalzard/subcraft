@@ -1,4 +1,7 @@
-//! Native pen tablet input on Linux (issue #82).
+//! Native pen tablet input on Linux (issue #82) and Windows.
+//!
+//! Windows (`windows.rs`): Windows Ink tilt / rotation and side buttons, and Wintab pressure for
+//! drivers with Windows Ink turned off; the platform-free part is in `windows_pen.rs`.
 //!
 //! winit speaks neither the Wayland tablet protocol nor XInput2 valuators, so a pen there gives
 //! no pressure, and on Wayland compositors that don't emulate a pointer for it, no clicks. Two
@@ -27,6 +30,9 @@ mod wayland;
 mod x11;
 #[cfg(windows)]
 mod windows;
+mod windows_pen;
+
+pub use windows_pen::TabletApi;
 
 /// The latest pen tilt / rotation a platform backend reported, and when.
 static PEN_POSE: Mutex<Option<(subcraft_paint::PenPose, std::time::Instant)>> = Mutex::new(None);
@@ -62,6 +68,7 @@ pub struct Tablet {
     started: bool,
     queue: Option<Queue>,
     last_pointer: Option<Pos2>,
+    api: TabletApi,
     #[cfg(target_os = "linux")]
     stop: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -94,18 +101,40 @@ impl Tablet {
             }
         }
         #[cfg(windows)]
-        match windows::start(frame) {
-            Ok(()) => log::info!(target: "subcraft::input", "Windows pen tilt / rotation active"),
-            Err(e) => log::info!(target: "subcraft::input", "Windows pen tilt not available: {e}"),
+        {
+            let queue = Queue::default();
+            match windows::start(frame, ctx, queue.clone(), self.api) {
+                Ok(()) => {
+                    log::info!(target: "subcraft::input", "Windows pen input active");
+                    self.queue = Some(queue);
+                }
+                Err(e) => log::info!(target: "subcraft::input", "Windows pen input not available: {e}"),
+            }
         }
         #[cfg(not(any(target_os = "linux", windows)))]
         let _ = (frame, ctx);
+    }
+
+    /// Follow Settings > General > Tablet input (Windows; call every frame, cheap).
+    pub fn set_api(&mut self, api: TabletApi) {
+        self.api = api;
         #[cfg(windows)]
-        let _ = ctx;
+        windows::set_api(api);
+    }
+
+    /// One line on the Wintab state for Settings (`None` off Windows or before the first frame).
+    pub fn status(&self) -> Option<String> {
+        #[cfg(windows)]
+        return windows::status();
+        #[cfg(not(windows))]
+        None
     }
 
     /// Move the queued tablet events into this frame's input.
     pub fn drain_into(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if cfg!(windows) && self.api == TabletApi::Wintab {
+            drop_ink_pressure(&mut raw.events);
+        }
         if let Some(p) = raw.events.iter().rev().find_map(|e| match e {
             Event::PointerMoved(p) => Some(*p),
             _ => None,
@@ -129,6 +158,8 @@ impl Tablet {
 
     /// Stop the backend thread before the window (and its `wl_display`) goes away.
     pub fn shutdown(&mut self) {
+        #[cfg(windows)]
+        windows::shutdown();
         #[cfg(target_os = "linux")]
         if let Some(stop) = self.stop.take() {
             stop();
@@ -180,6 +211,12 @@ pub fn finish_events(queued: Vec<Event>, zoom: f32, modifiers: Modifiers, pointe
             other => other,
         })
         .collect()
+}
+
+/// Wintab only (Settings): drop the pressure winit read from Windows Ink pen messages, so the
+/// Wintab touches are the only pressure. The pointer events egui-winit made from them stay.
+pub fn drop_ink_pressure(events: &mut Vec<Event>) {
+    events.retain(|e| !matches!(e, Event::Touch { device_id, force: Some(_), .. } if *device_id != TABLET_DEVICE));
 }
 
 fn pen_touch(phase: TouchPhase, pos: Pos2, pressure: f32) -> Event {
@@ -549,6 +586,19 @@ mod tests {
         assert_eq!(valuator(&[0b011], &[1.0, 2.0], 2), None);
         assert_eq!(valuator(&[0, 1], &[7.0], 32), Some(7.0));
         assert_eq!(valuator(&[], &[], 0), None);
+    }
+
+    #[test]
+    fn wintab_only_drops_ink_pressure_but_keeps_its_clicks() {
+        let ink = Event::Touch { device_id: TouchDeviceId(7), id: TouchId(1), phase: TouchPhase::Move, pos: pos2(1.0, 1.0), force: Some(0.2) };
+        let no_force = Event::Touch { device_id: TouchDeviceId(7), id: TouchId(2), phase: TouchPhase::Move, pos: pos2(1.0, 1.0), force: None };
+        let wintab = pen_touch(TouchPhase::Move, pos2(f32::NAN, f32::NAN), 0.8);
+        let press = Event::PointerButton { pos: pos2(1.0, 1.0), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE };
+        let mut events = vec![ink, press.clone(), no_force.clone(), wintab.clone()];
+        drop_ink_pressure(&mut events);
+        assert_eq!(events.len(), 3);
+        assert!(events.contains(&press) && events.contains(&no_force));
+        assert!(matches!(events[2], Event::Touch { device_id: TABLET_DEVICE, force: Some(f), .. } if f == 0.8));
     }
 
     #[test]

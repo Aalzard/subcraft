@@ -48,6 +48,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("2x supersampling", "2배 슈퍼샘플링"),
     ("3D View", "3D 뷰"),
     ("3D navigation", "3D 탐색"),
+    ("Tablet input", "태블릿 입력"),
     ("A black & white image or a logo with transparency", "흑백 이미지 또는 투명 배경의 로고"),
     ("A full turn around the model as numbered PNG frames in a folder, and an animated GIF when ticked", "모델을 한 바퀴 도는 영상을 번호가 붙은 PNG 프레임으로 폴더에 저장하고, 선택하면 애니메이션 GIF도 저장합니다"),
     ("A gray floor under the model that catches its shadow", "모델 아래에서 그림자를 받는 회색 바닥"),

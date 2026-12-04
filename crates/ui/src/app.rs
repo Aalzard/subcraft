@@ -2609,6 +2609,7 @@ impl eframe::App for SubcraftApp {
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.state.tablet.set_api(self.state.recovery.prefs.tablet_api);
         self.state.tablet.start_once(_frame, ui.ctx());
         // A lost graphics device: draw nothing more (the renderer would panic on it).
         if crate::device_lost::frame_gate(&mut self.state) == crate::device_lost::Gate::Stop { return; }
