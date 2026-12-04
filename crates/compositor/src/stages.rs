@@ -656,6 +656,11 @@ impl<'a> Graph<'a> {
         self.only = cache.only();
         self
     }
+    /// Read and write the layers' own results through `cache` (no accumulations).
+    pub(crate) fn with_content(mut self, cache: &'a crate::prefix::ContentCache) -> Self {
+        self.mark_content(cache);
+        self
+    }
     /// Every input of a node (not only the primary one).
     fn inputs(node: &Node) -> Vec<usize> {
         match node {
@@ -2911,6 +2916,35 @@ fn editor_support(kind: &MaskEffectKind) -> u32 {
         MaskEffectKind::Generator(g) => g.editor_blur().ceil() as u32,
         _ => 0,
     }
+}
+/// Texels by which `l` (a layer above an edited one) can carry a change in the accumulation below
+/// it to neighbouring texels: the filters that see that accumulation. Those are the content
+/// filters of a layer or folder in Passthrough (a filter layer, or a folder's filters on the stack
+/// it passes through) and, inside a passthrough folder, the same of its children; micro details
+/// read the Height / Normal below anywhere in the subtree. Masks never read the stack here (anchor
+/// and Compare Mask readers are handled separately), and an isolated folder's or a normal layer's
+/// filters act on their own content only. [`halo`] is the conservative superset.
+pub(crate) fn stack_halo(l: &Layer) -> u32 {
+    fn micro(l: &Layer) -> u32 {
+        let own = (micro_layer(l) as u32).saturating_add(micro_details_support(l));
+        l.children().iter().filter(|c| c.visible).fold(own, |s, c| s.saturating_add(micro(c)))
+    }
+    fn passing(l: &Layer) -> u32 {
+        if !l.blend.values().any(|b| b.mode == BlendMode::Passthrough) {
+            return 0;
+        }
+        let mut sum = 0u32;
+        for e in l.content_effects.iter().filter(|e| e.visible) {
+            if let ContentEffectKind::Filter { filter, .. } = e.kind {
+                sum = sum.saturating_add(filter.support());
+            }
+        }
+        l.children().iter().filter(|c| c.visible).fold(sum, |s, c| s.saturating_add(passing(c)))
+    }
+    if !l.visible {
+        return 0;
+    }
+    micro(l).saturating_add(passing(l))
 }
 /// Conservative sum of supports along any possible dependency path, including mask domains.
 pub(crate) fn halo(layers: &[Arc<Layer>]) -> u32 {

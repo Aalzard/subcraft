@@ -1535,3 +1535,58 @@ fn every_filter_on_a_flat_stack_gives_the_same_composite_cached_or_full() {
         assert!(worst <= 1e-6, "{}: cached composite differs from a full one by {worst}", filter.label());
     }
 }
+
+/// A change below a folder spreads only through the filters that see the stack: a blur on a
+/// child's own content (in a passthrough folder) or on an isolated folder does not widen a dab on
+/// a lower layer; a passthrough filter layer in the folder does. Either way the incremental
+/// result equals a full composite.
+#[test]
+fn only_filters_that_see_the_stack_widen_a_change_below_a_folder() {
+    let geometry = TextureSetGeometry::new(Arc::new(subcraft_mesh::primitives::plane(2.0, 1)), 0, 256);
+    let resources = ResourceStore::default();
+    let maps = MeshMaps::new();
+    let ctx = EvalContext { geometry: &geometry, resources: &resources, mesh_maps: &maps };
+    // (folder blend, child blend, filter on the child's content, filter on the folder) -> widened
+    let cases = [
+        (BlendMode::Passthrough, BlendMode::Normal, true, false, false),
+        (BlendMode::Normal, BlendMode::Normal, true, true, false),
+        (BlendMode::Passthrough, BlendMode::Passthrough, true, false, true),
+        (BlendMode::Passthrough, BlendMode::Normal, false, true, true),
+    ];
+    for (folder_mode, child_mode, child_blur, folder_blur, widened) in cases {
+        let mut ts = TextureSet::new("Halo", 0, 256);
+        ts.channels.retain(|c| c.kind == C::Roughness);
+        let mut p = Layer::new_paint("P", &ts);
+        let LayerContent::Paint(pc) = &mut p.content else { unreachable!() };
+        pc.channels.insert(C::Roughness, subcraft_image::TiledImage::new(256, 256, 2, [0.2, 1.0, 0.0, 0.0]));
+        let id = ts.insert_above(None, p);
+        let mut folder = Layer::new_folder("F", &ts);
+        folder.blend.insert(C::Roughness, subcraft_doc::ChannelBlend::new(folder_mode));
+        if folder_blur {
+            add(&mut folder, &ts, C::Roughness, Filter::Blur { radius: 32.0 });
+        }
+        let f = ts.insert_above(None, folder);
+        let mut child = Layer::new_paint("C", &ts);
+        let LayerContent::Paint(cc) = &mut child.content else { unreachable!() };
+        let mut img = subcraft_image::TiledImage::new(256, 256, 2, [0.0; 4]);
+        for y in 100..140 {
+            for x in 100..140 {
+                img.set(x, y, [0.9, 0.5, 0.0, 0.0]);
+            }
+        }
+        cc.channels.insert(C::Roughness, img);
+        child.blend.insert(C::Roughness, subcraft_doc::ChannelBlend::new(child_mode));
+        if child_blur {
+            add(&mut child, &ts, C::Roughness, Filter::Blur { radius: 32.0 });
+        }
+        ts.insert(Some(f), 0, child).unwrap();
+        let mut cache = CompositeCache::new();
+        cache.update(&ts, &ctx);
+        let LayerContent::Paint(pc) = &mut ts.find_mut(id).unwrap().content else { unreachable!() };
+        pc.channel_mut(C::Roughness, 256).set(30, 30, [1.0, 1.0, 0.0, 0.0]);
+        let tiles = cache.update(&ts, &ctx);
+        let case = (folder_mode, child_mode, child_blur, folder_blur);
+        assert_eq!(tiles.len() > 1, widened, "{case:?}: {tiles:?}");
+        assert_eq!(cache.composite().unwrap(), &composite_full(&ts, &ctx), "{case:?}");
+    }
+}
