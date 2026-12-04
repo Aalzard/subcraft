@@ -3,6 +3,22 @@
 What changed in SubCraft, newest first. Download the latest build from the
 [Releases page](https://github.com/Aalzard/subcraft/releases/latest).
 
+## 0.8.1 - 2026-12-05
+
+Same project schema as 0.8.0 (21): 0.8.0 and 0.8.1 open each other's projects.
+
+### Added
+- Windows: pen pressure works with Windows Ink off (Wintab). Settings > General > Tablet input picks Automatic, Windows Ink or Wintab.
+- The Layers panel shows the layer and folder count (hover for details).
+
+### Changed
+- Render mode is fast again on integrated and low-end GPUs: the path tracer uses a lean shader when no material uses extended channels or HDRI sampling.
+- Painting on a layer near the bottom of a big layer stack is much faster (about 330 ms to about 31 ms per dab on a 40-layer 2K test).
+
+### Fixed
+- Windows Ink: the pen's side button right-clicks, and its middle click lands under the pen instead of at the mouse position.
+- A DX12 driver reset no longer crashes with "called Result::unwrap() on an Err value: Lost"; it shows the restart-in-safe-mode dialog (issue #786).
+
 ## 0.8.0 - 2026-11-30
 
 Projects saved with 0.8.0 use project schema 21, so 0.7.0 cannot open them. 0.8.0 opens older projects.

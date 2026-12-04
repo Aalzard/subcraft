@@ -1,6 +1,6 @@
 # SubCraft — implementation progress
 
-Last updated: 2026-11-30 (0.8.0 release candidate: batch changelog and progress notes)
+Last updated: 2026-12-05 (0.8.1 release: batch changelog and progress notes)
 
 ## Decisions
 
@@ -6446,3 +6446,22 @@ release notes are `docs/release-notes-0.8.0.md`. Version bumped to 0.8.0 (worksp
   window manager fullscreen). To check on the RC before publishing.
 * Unsigned RC: `release.yml` dispatch on this branch (result recorded in the PR).
 * Left out: #783 (not merged), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
+
+## Release 0.8.1 (2026-12-05, branch `claude/project-thread-ae0sd8`)
+
+Batch update, as for 0.8.0: this entry lists what merged after the v0.8.0 tag (#787 to #792) and how each part
+was checked, taken from the PR descriptions. The user-facing list is the 0.8.1 section of `CHANGELOG.md`; release
+notes are `docs/release-notes-0.8.1.md`. Version bumped to 0.8.1 (workspace `Cargo.toml` + the 20 workspace
+entries in `Cargo.lock`). Project schema unchanged (21).
+
+* Merged: #787 (DX12 device-lost unwrap caught by the panic hook, issue #786), #788 (lean path tracer variants
+  via pipeline constants `EXTENDED` / `ENV_SAMPLING`, Layers panel count, bench stage `j`), #792 (Wintab
+  pressure backend, Windows Ink barrel and middle-click fixes, Tablet input setting), #789 (smaller dirty area
+  below folders, cached stroke preview for layers above, exact settle 150 ms after the stroke pauses).
+* Checks from the PRs: `gpu_loss` unit tests with the exact #786 message; lean vs full path tracer bit-identical
+  on lavapipe; `windows_pen` unit tests on all platforms and a `x86_64-pc-windows-gnu` clippy build;
+  `stroke_preview.rs` (preview close to exact, settles bit for bit) and the `spatial.rs` dirty-area test.
+  Bench (2048², 40 layers, lowest paint layer): p90 per dab about 330 ms before, about 31 ms after.
+* Not checked on real hardware: the lean shader on an AMD iGPU (evidence is RADV compiler statistics) and
+  Wintab / Ink pen buttons on a real Windows tablet.
+* Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
