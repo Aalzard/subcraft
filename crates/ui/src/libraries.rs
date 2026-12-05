@@ -90,6 +90,11 @@ impl UiState {
         self.libraries.iter().find(|l| l.lib.contains(f)).and_then(|l| l.lib.subfolder(kind, f))
     }
 
+    /// The library holding `file`, if any.
+    pub fn library_containing(&self, file: &Path) -> Option<&UserLibrary> {
+        self.libraries.iter().find(|l| l.lib.contains(file)).map(|l| &l.lib)
+    }
+
     pub fn library_by_id(&self, id: &str) -> Option<&UserLibrary> {
         self.libraries.iter().find(|l| l.id == id).map(|l| &l.lib)
     }

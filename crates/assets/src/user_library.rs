@@ -173,6 +173,47 @@ impl UserLibrary {
             .expect("an unused name exists")
     }
 
+    /// Move a library file of `kind` into sub-folder `prefix` of the kind's folder (its shelf
+    /// category; empty for none). A file of the same name already there gets a numbered name.
+    /// A category folder left empty is removed. Returns the new path. Refuses paths outside the
+    /// kind's folder.
+    pub fn move_to(&self, kind: UserAssetKind, path: &Path, prefix: &str) -> Result<PathBuf, String> {
+        let base = self.folder(kind);
+        let inside = path
+            .parent()
+            .zip(base.canonicalize().ok())
+            .and_then(|(parent, base)| parent.canonicalize().ok().map(|p| p.starts_with(base)))
+            .unwrap_or(false);
+        if !inside || !path.is_file() {
+            return Err(format!("{} is not in the library", path.display()));
+        }
+        let mut dir = base.clone();
+        for part in prefix.split(['/', '\\']).map(clean_name).filter(|p| !p.is_empty() && p != "." && p != "..") {
+            dir.push(part);
+        }
+        let old_dir = path.parent().map(Path::to_path_buf);
+        if old_dir.as_deref().and_then(|d| d.canonicalize().ok()) == dir.canonicalize().ok() {
+            return Ok(path.to_path_buf());
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("asset");
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or(kind.extensions()[0]);
+        let dest = (1..)
+            .map(|n| if n == 1 { dir.join(format!("{stem}.{ext}")) } else { dir.join(format!("{stem} ({n}).{ext}")) })
+            .find(|p| !p.exists())
+            .expect("an unused name exists");
+        std::fs::rename(path, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+        // Drop the emptied category folders (never the kind's folder itself).
+        let mut d = old_dir;
+        while let Some(cur) = d {
+            if cur == base || !cur.starts_with(&base) || std::fs::remove_dir(&cur).is_err() {
+                break;
+            }
+            d = cur.parent().map(Path::to_path_buf);
+        }
+        Ok(dest)
+    }
+
     /// Delete a library file. Refuses paths outside the library.
     pub fn remove(&self, path: &Path) -> Result<(), String> {
         let inside = path
@@ -264,6 +305,43 @@ mod tests {
 
     fn png(path: &Path, v: f32) {
         save_image(path, 8, 8, 1, &[v; 64], FileFormat::Png8).unwrap();
+    }
+
+    #[test]
+    fn moving_a_smart_material_sets_its_shelf_category() {
+        let root = temp_root("category");
+        let lib = UserLibrary::new(&root);
+        let k = UserAssetKind::SmartMaterial;
+        std::fs::create_dir_all(lib.folder(k)).unwrap();
+        let file = lib.folder(k).join("Gun Metal.scsmart");
+        std::fs::write(&file, "a").unwrap();
+        assert_eq!(lib.subfolder(k, &file), None);
+
+        let metal = lib.move_to(k, &file, "Metal").unwrap();
+        assert!(!file.exists() && metal.exists());
+        assert_eq!(lib.subfolder(k, &metal).as_deref(), Some("Metal"));
+        assert_eq!(lib.list(k), vec![metal.clone()], "the shelf still finds it");
+        assert_eq!(lib.move_to(k, &metal, "Metal").unwrap(), metal, "same category: nothing moves");
+
+        // A name already taken in the category gets a number; the emptied folder goes away.
+        std::fs::create_dir_all(lib.folder(k).join("Paint")).unwrap();
+        std::fs::write(lib.folder(k).join("Paint/Gun Metal.scsmart"), "b").unwrap();
+        let paint = lib.move_to(k, &metal, "Paint").unwrap();
+        assert_eq!(paint.file_name().unwrap(), "Gun Metal (2).scsmart");
+        assert_eq!(std::fs::read_to_string(&paint).unwrap(), "a");
+        assert!(!lib.folder(k).join("Metal").exists(), "empty category folder removed");
+
+        // No category: back to the top folder. Bad folder names are cleaned.
+        let top = lib.move_to(k, &paint, "").unwrap();
+        assert_eq!(lib.subfolder(k, &top), None);
+        let odd = lib.move_to(k, &top, "../Wo:od").unwrap();
+        assert_eq!(lib.subfolder(k, &odd).as_deref(), Some("Wo_od"));
+
+        // Files outside the kind's folder are refused.
+        let outside = root.join("x.scsmart");
+        std::fs::write(&outside, "c").unwrap();
+        assert!(lib.move_to(k, &outside, "Metal").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

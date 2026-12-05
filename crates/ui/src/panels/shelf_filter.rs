@@ -430,7 +430,8 @@ impl ShelfFilter {
             // vanished under Mine). Session imports are not stored in a library.
             Chip::Mine => e.library != STARTER && e.library != "session",
             Chip::Tileable => e.tileable,
-            Chip::Category(c) => e.folder.is_some_and(|x| x.eq_ignore_ascii_case(c)) || e.tags.iter().any(|t| t.eq_ignore_ascii_case(c)),
+            // A sub-folder of a category belongs to it too (`Metal/Old` shows under Metal).
+            Chip::Category(c) => e.folder.is_some_and(|x| x.eq_ignore_ascii_case(c) || top_folder(x).eq_ignore_ascii_case(c)) || e.tags.iter().any(|t| t.eq_ignore_ascii_case(c)),
         };
         chip_ok && query.matches(e)
     }
@@ -441,6 +442,11 @@ impl ShelfFilter {
 }
 
 /// Distinct categories in first-seen order.
+/// First part of a library sub-folder (`"Metal"` for `"Metal/Old"`): the category it files under.
+pub fn top_folder(folder: &str) -> &str {
+    folder.split(['/', '\\']).next().unwrap_or(folder)
+}
+
 pub fn categories<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for c in items {
@@ -489,6 +495,10 @@ mod tests {
         assert!(f("", Chip::Category("metal".into())).matches("Steel", Some("Metal"), false));
         assert!(!f("", Chip::Category("Metal".into())).matches("Rubber Black", Some("Plastic"), false));
         assert!(!f("", Chip::Category("Metal".into())).matches("Round", None, false));
+        assert!(f("", Chip::Category("Metal".into())).matches("Old Gun", Some("Metal/Old"), true), "a sub-folder of a category is in it");
+        assert!(!f("", Chip::Category("Metal".into())).matches("Old Gun", Some("Metalwork"), true));
+        assert_eq!(top_folder("Metal/Old"), "Metal");
+        assert_eq!(top_folder("Wood"), "Wood");
         assert!(!f("", Chip::All).is_active());
         assert!(f("x", Chip::All).is_active());
         assert!(f("", Chip::Mine).is_active());
