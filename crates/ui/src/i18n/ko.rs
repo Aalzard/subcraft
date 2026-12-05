@@ -1293,4 +1293,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Create", "만들기"),
     ("Make an empty plugin folder to fill in", "내용을 채울 빈 플러그인 폴더를 만듭니다"),
     ("How to write a plugin", "플러그인 작성 방법"),
+    ("Shelf tab it also shows under", "함께 표시될 셸프 탭"),
+    ("None (only Mine)", "없음 (Mine에만 표시)"),
+    ("New category", "새 카테고리"),
+    ("Add", "추가"),
 ];

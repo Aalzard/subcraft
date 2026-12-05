@@ -1292,10 +1292,69 @@ fn library_menu(
     lib: Option<&subcraft_app::assets::UserLibrary>,
     file: &std::path::Path,
     status: &mut Option<String>,
+    stencil: Option<&mut bool>,
+) -> bool {
+    library_menu_with(resp, lib, file, status, stencil, None)
+}
+
+/// The "Category" entry of a saved smart material's / mask's right-click menu.
+struct CategoryMenu<'a> {
+    /// The library sub-folder the file is in now (its category), if any.
+    current: Option<&'a str>,
+    /// The categories offered (the built-in ones of the tab and the user's own folders).
+    choices: &'a [String],
+    /// Set to `Some(category)` when one is picked (`Some(None)`: no category).
+    picked: &'a mut Option<Option<String>>,
+}
+
+/// Category submenu: pick a category tab for a library file, or type a new one.
+fn category_submenu(ui: &mut Ui, menu: CategoryMenu) {
+    use crate::panels::shelf_filter::top_folder;
+    ui.menu_button(format!("{}  Category", crate::icons::FOLDER), |ui| {
+        ui.label(RichText::new(tr("Shelf tab it also shows under")).font(theme::font(11.0)).color(theme::TEXT_DIM()));
+        if ui.selectable_label(menu.current.is_none(), tr("None (only Mine)")).clicked() {
+            *menu.picked = Some(None);
+            ui.close();
+        }
+        for c in menu.choices {
+            let on = menu.current.is_some_and(|x| top_folder(x).eq_ignore_ascii_case(c));
+            if ui.selectable_label(on, c).clicked() {
+                *menu.picked = Some(Some(c.clone()));
+                ui.close();
+            }
+        }
+        ui.separator();
+        // Enter is read before the field: the TextEdit eats the event.
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let id = egui::Id::new("shelf_new_category");
+        let mut text = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+        let (field, add) = ui
+            .horizontal(|ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut text).hint_text(tr("New category")).desired_width(120.0));
+                (field, ui.add_enabled(!text.trim().is_empty(), egui::Button::new(tr("Add"))).clicked())
+            })
+            .inner;
+        if (add || (enter && (field.has_focus() || field.lost_focus()))) && !text.trim().is_empty() {
+            *menu.picked = Some(Some(text.trim().to_string()));
+            text.clear();
+            ui.close();
+        }
+        ui.data_mut(|d| d.insert_temp(id, text));
+    });
+}
+
+/// [`library_menu`] with an optional Category submenu.
+fn library_menu_with(
+    resp: &egui::Response,
+    lib: Option<&subcraft_app::assets::UserLibrary>,
+    file: &std::path::Path,
+    status: &mut Option<String>,
     mut stencil: Option<&mut bool>,
+    category: Option<CategoryMenu>,
 ) -> bool {
     let mut removed = false;
-    resp.context_menu(|ui| {
+    // Every entry closes the menu itself: a click in the New category field must not.
+    egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         if let Some(picked) = stencil.as_deref_mut() {
             stencil_entry(ui, picked);
             ui.separator();
@@ -1303,6 +1362,9 @@ fn library_menu(
         if ui.button(format!("{}  Show in folder", crate::icons::FOLDER_OPEN)).clicked() {
             show_in_folder(file);
             ui.close();
+        }
+        if let Some(menu) = category {
+            category_submenu(ui, menu);
         }
         if file.extension().is_some_and(|e| e.eq_ignore_ascii_case("scsmart"))
             && ui.button(format!("{}  Export smart material…", crate::icons::EXPORT)).clicked()
@@ -1775,6 +1837,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                     }
                 }
                 ShelfTab::SmartMaterials => {
+                    let choices = category_choices(state, ShelfTab::SmartMaterials);
                     for (i, m) in state.library.smart_materials.iter().enumerate() {
                         let info = subcraft_app::assets::smart_material_info(&m.name);
                         if !pass(i) {
@@ -1787,12 +1850,17 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                         };
                         let resp = tile(ui, tile_size, thumbs.get(&m.id), &m.name, false, &tip);
                         resp.dnd_set_drag_payload(ShelfDrag::SmartMaterial(i));
-                        if let Some(file) = &m.user_file
-                            && library_menu(&resp, state.user_library.as_ref(), file, &mut lib_status, None)
-                        {
-                            action = Some(Box::new(move |s: &mut UiState| {
-                                s.library.smart_materials.remove(i);
-                            }));
+                        if let Some(file) = &m.user_file {
+                            let current = state.library_subfolder(subcraft_app::assets::UserAssetKind::SmartMaterial, Some(file));
+                            let mut picked = None;
+                            let menu = CategoryMenu { current: current.as_deref(), choices: &choices, picked: &mut picked };
+                            if library_menu_with(&resp, state.user_library.as_ref(), file, &mut lib_status, None, Some(menu)) {
+                                action = Some(Box::new(move |s: &mut UiState| {
+                                    s.library.smart_materials.remove(i);
+                                }));
+                            } else if let Some(category) = picked {
+                                action = Some(Box::new(move |s: &mut UiState| set_category(s, ShelfTab::SmartMaterials, i, category, now)));
+                            }
                         }
                         if resp.clicked() {
                             action = Some(Box::new(move |s: &mut UiState| apply_shelf_item_with(s, ShelfDrag::SmartMaterial(i), alt, now)));
@@ -1800,6 +1868,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                     }
                 }
                 ShelfTab::SmartMasks => {
+                    let choices = category_choices(state, ShelfTab::SmartMasks);
                     for (i, m) in state.library.smart_masks.iter().enumerate() {
                         let info = subcraft_app::assets::smart_mask_info(&m.name);
                         if !pass(i) {
@@ -1812,12 +1881,17 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                         };
                         let resp = tile(ui, tile_size, thumbs.get(&m.id), &m.name, false, &tip);
                         resp.dnd_set_drag_payload(ShelfDrag::SmartMask(i));
-                        if let Some(file) = &m.user_file
-                            && library_menu(&resp, state.user_library.as_ref(), file, &mut lib_status, None)
-                        {
-                            action = Some(Box::new(move |s: &mut UiState| {
-                                s.library.smart_masks.remove(i);
-                            }));
+                        if let Some(file) = &m.user_file {
+                            let current = state.library_subfolder(subcraft_app::assets::UserAssetKind::SmartMask, Some(file));
+                            let mut picked = None;
+                            let menu = CategoryMenu { current: current.as_deref(), choices: &choices, picked: &mut picked };
+                            if library_menu_with(&resp, state.user_library.as_ref(), file, &mut lib_status, None, Some(menu)) {
+                                action = Some(Box::new(move |s: &mut UiState| {
+                                    s.library.smart_masks.remove(i);
+                                }));
+                            } else if let Some(category) = picked {
+                                action = Some(Box::new(move |s: &mut UiState| set_category(s, ShelfTab::SmartMasks, i, category, now)));
+                            }
                         }
                         if resp.clicked() {
                             action = Some(Box::new(move |s: &mut UiState| apply_shelf_item(s, ShelfDrag::SmartMask(i), now)));
@@ -2834,6 +2908,60 @@ fn library_folder_button(ui: &mut Ui, state: &UiState, kind: subcraft_app::asset
     }
 }
 
+/// Category tabs of Smart materials / Smart masks: the built-in categories, then the folders
+/// the user filed their own ones under (a library sub-folder is its file's category).
+fn category_choices(state: &UiState, tab: ShelfTab) -> Vec<String> {
+    use crate::panels::shelf_filter::{categories, top_folder};
+    use subcraft_app::assets::UserAssetKind as K;
+    let (builtin, user): (Vec<&str>, Vec<String>) = match tab {
+        ShelfTab::SmartMaterials => (
+            state.library.smart_materials.iter().filter_map(|m| subcraft_app::assets::smart_material_info(&m.name)).map(|i| i.category).collect(),
+            state.library.smart_materials.iter().filter_map(|m| state.library_subfolder(K::SmartMaterial, m.user_file.as_deref())).collect(),
+        ),
+        ShelfTab::SmartMasks => (
+            state.library.smart_masks.iter().filter_map(|m| subcraft_app::assets::smart_mask_info(&m.name)).map(|i| i.category).collect(),
+            state.library.smart_masks.iter().filter_map(|m| state.library_subfolder(K::SmartMask, m.user_file.as_deref())).collect(),
+        ),
+        _ => return Vec::new(),
+    };
+    categories(builtin.into_iter().chain(user.iter().map(|f| top_folder(f))))
+}
+
+/// File saved smart material / mask `i` (of `tab`) under `category` (`None`: no category) by
+/// moving its file into that sub-folder of its library.
+pub fn set_category(state: &mut UiState, tab: ShelfTab, i: usize, category: Option<String>, now: f64) {
+    use subcraft_app::assets::UserAssetKind as K;
+    let (kind, file, name) = match tab {
+        ShelfTab::SmartMaterials => match state.library.smart_materials.get(i) {
+            Some(m) => (K::SmartMaterial, m.user_file.clone(), m.name.clone()),
+            None => return,
+        },
+        ShelfTab::SmartMasks => match state.library.smart_masks.get(i) {
+            Some(m) => (K::SmartMask, m.user_file.clone(), m.name.clone()),
+            None => return,
+        },
+        _ => return,
+    };
+    let Some(file) = file else { return };
+    let Some(lib) = state.library_containing(&file).cloned() else {
+        state.set_status(format!("\"{name}\" is not in a library: import it first"), now);
+        return;
+    };
+    match lib.move_to(kind, &file, category.as_deref().unwrap_or("")) {
+        Ok(dest) => {
+            match tab {
+                ShelfTab::SmartMaterials => state.library.smart_materials[i].user_file = Some(dest),
+                _ => state.library.smart_masks[i].user_file = Some(dest),
+            }
+            state.set_status(match category {
+                Some(c) => format!("\"{name}\" now shows under {c}"),
+                None => format!("\"{name}\" has no category (it shows under Mine)"),
+            }, now);
+        }
+        Err(e) => state.set_status(format!("Set category: {e}"), now),
+    }
+}
+
 /// Search box + category chips for the visible tab (chips reset when the tab changes).
 fn filter_row(state: &mut UiState, ui: &mut Ui) {
     use crate::panels::shelf_filter::{Chip, categories};
@@ -2847,13 +2975,8 @@ fn filter_row(state: &mut UiState, ui: &mut Ui) {
             chips.push((Chip::Category(c.clone()), c));
         }
     }
-    if state.shelf.tab == ShelfTab::SmartMaterials {
-        for c in categories(state.library.smart_materials.iter().filter_map(|m| subcraft_app::assets::smart_material_info(&m.name)).map(|i| i.category)) {
-            chips.push((Chip::Category(c.clone()), c));
-        }
-    }
-    if state.shelf.tab == ShelfTab::SmartMasks {
-        for c in categories(state.library.smart_masks.iter().filter_map(|m| subcraft_app::assets::smart_mask_info(&m.name)).map(|i| i.category)) {
+    if matches!(state.shelf.tab, ShelfTab::SmartMaterials | ShelfTab::SmartMasks) {
+        for c in category_choices(state, state.shelf.tab) {
             chips.push((Chip::Category(c.clone()), c));
         }
     }
