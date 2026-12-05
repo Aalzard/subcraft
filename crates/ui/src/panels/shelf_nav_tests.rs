@@ -336,3 +336,51 @@ fn material_filter_thumbnails_show_the_filter_on_the_preview_cube() {
     }
 }
 
+
+/// Forum question 2026-12: a saved smart material only showed under Mine. Right-click >
+/// Category files it under a category tab (Metal...) by moving its file into that library
+/// sub-folder; a new category becomes a tab of its own.
+#[test]
+fn a_saved_smart_material_can_be_filed_under_a_category_tab() {
+    use crate::panels::shelf_filter::Chip;
+    use subcraft_app::assets::{UserAssetKind, UserLibrary};
+    let root = std::env::temp_dir().join(format!("subcraft-shelf-category-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut s = state().with_user_library(Some(UserLibrary::new(&root)));
+    s.session.execute(subcraft_app::Command::AddLayer(subcraft_app::NewLayer::Fill)).unwrap();
+    let layer = s.session.selected_layer().unwrap().id;
+    crate::panels::layers::save_to_library(&mut s, layer, false, 0.0);
+    let i = s.library.smart_materials.iter().position(|m| m.user_file.is_some()).expect("saved");
+    let name = s.library.smart_materials[i].name.clone();
+    let shows_under = |s: &UiState, chip: Chip| {
+        let mut s2_nav = s.shelf.nav();
+        s2_nav.filter.chip = chip;
+        let search = Search { nav: s2_nav, query: crate::panels::shelf_filter::Query::parse("") };
+        items(s, ShelfTab::SmartMaterials).iter().any(|it| it.name == name && search.matches(it))
+    };
+    assert!(shows_under(&s, Chip::Mine) && !shows_under(&s, Chip::Category("Metal".into())), "only Mine at first");
+
+    set_category(&mut s, ShelfTab::SmartMaterials, i, Some("Metal".into()), 0.0);
+    let file = s.library.smart_materials[i].user_file.clone().unwrap();
+    assert!(file.exists() && file.parent().unwrap().ends_with("Metal"), "{}", file.display());
+    assert!(shows_under(&s, Chip::Category("Metal".into())) && shows_under(&s, Chip::Mine), "Metal tab, and still Mine");
+    assert!(!shows_under(&s, Chip::Category("Plastic".into())));
+    // It survives a restart: the library lists it from the Metal folder.
+    assert!(UserLibrary::new(&root).list(UserAssetKind::SmartMaterial).contains(&file));
+
+    // A category of the user's own becomes a tab (once).
+    set_category(&mut s, ShelfTab::SmartMaterials, i, Some("Trim Sheets".into()), 0.0);
+    let choices = category_choices(&s, ShelfTab::SmartMaterials);
+    assert_eq!(choices.iter().filter(|c| *c == "Trim Sheets").count(), 1, "{choices:?}");
+    assert!(choices.iter().any(|c| c == "Metal"), "the built-in tabs stay");
+    s.shelf.open(ShelfTab::SmartMaterials, "");
+    assert!(has(&drawn(&mut s, show), "Trim Sheets"), "drawn as a chip");
+    assert!(shows_under(&s, Chip::Category("Trim Sheets".into())) && !shows_under(&s, Chip::Category("Metal".into())));
+
+    // No category: back to Mine only, and the emptied folder is gone.
+    set_category(&mut s, ShelfTab::SmartMaterials, i, None, 0.0);
+    assert!(!root.join("smart-materials").join("Trim Sheets").exists());
+    assert!(shows_under(&s, Chip::Mine) && !shows_under(&s, Chip::Category("Trim Sheets".into())));
+    assert!(!category_choices(&s, ShelfTab::SmartMaterials).iter().any(|c| c == "Trim Sheets"));
+    let _ = std::fs::remove_dir_all(&root);
+}

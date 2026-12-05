@@ -1293,4 +1293,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Create", "建立"),
     ("Make an empty plugin folder to fill in", "建立一個空白外掛程式資料夾以填入內容"),
     ("How to write a plugin", "如何撰寫外掛程式"),
+    ("Shelf tab it also shows under", "同時顯示於的資源架分頁"),
+    ("None (only Mine)", "無（僅顯示於 Mine）"),
+    ("New category", "新類別"),
+    ("Add", "新增"),
 ];
