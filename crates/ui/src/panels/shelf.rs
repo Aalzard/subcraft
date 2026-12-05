@@ -1353,7 +1353,8 @@ fn library_menu_with(
     category: Option<CategoryMenu>,
 ) -> bool {
     let mut removed = false;
-    resp.context_menu(|ui| {
+    // Every entry closes the menu itself: a click in the New category field must not.
+    egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         if let Some(picked) = stencil.as_deref_mut() {
             stencil_entry(ui, picked);
             ui.separator();
