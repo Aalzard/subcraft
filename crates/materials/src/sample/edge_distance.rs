@@ -75,9 +75,15 @@ impl SurfaceEdges {
         let mut positions: Vec<Vec3> = Vec::new();
         let mut node_normals: Vec<Vec3> = Vec::new();
         let mut triangles = Vec::with_capacity(mesh.triangle_count());
-        for t in 0..mesh.triangle_count() {
+        // Face normals on the side the shading normals point to: a face wound the other way
+        // (flipped faces) would otherwise read as a fold with its neighbours, a fake crease.
+        let normals: Vec<Vec3> = (0..mesh.triangle_count()).map(|t| {
+            let n = mesh.geometric_normal(t);
+            let shading: Vec3 = mesh.tri(t).iter().filter_map(|&v| mesh.normals.get(v as usize)).sum();
+            if n.dot(shading) < 0.0 { -n } else { n }
+        }).collect();
+        for (t, &normal) in normals.iter().enumerate() {
             let object = mesh.tri_object.get(t).copied().flatten();
-            let normal = mesh.geometric_normal(t);
             triangles.push(mesh.tri(t).map(|v| {
                 let p = normalize(mesh.positions[v as usize]);
                 let cell = p.to_array().map(|x| (x / epsilon).floor() as i64);
@@ -99,7 +105,6 @@ impl SurfaceEdges {
                 })
             }));
         }
-        let normals: Vec<_> = (0..triangles.len()).map(|t| mesh.geometric_normal(t)).collect();
         // Whether the shading normals of triangles t and u agree at both ends (nodes a, b) of
         // their shared edge.
         let shaded = mesh.normals.len() == mesh.positions.len();
@@ -489,6 +494,31 @@ mod tests {
         let along = Vec3::new(p.x, -0.95, p.z);
         let got = field.distance(side, (along - cube.bounds.min) / extent);
         assert!(got < 0.1 / extent, "90 degree smooth edge lost: {got}");
+    }
+
+    #[test]
+    fn flipped_faces_are_not_folds_and_flat_shading_keeps_hard_edges() {
+        let distances = |mesh: &Mesh| -> Vec<f32> {
+            let field = SurfaceEdges::new(mesh);
+            let extent = mesh.bounds.extent().max_element();
+            (0..mesh.triangle_count()).map(|t| {
+                let [a, b, c] = mesh.tri_positions(t);
+                field.distance(t, ((a + b + c) / 3.0 - mesh.bounds.min) / extent)
+            }).collect()
+        };
+        // Smooth shaded low poly sphere with every third face wound against its shading normals
+        // (flipped faces from another tool): still one curved surface, no creases.
+        let mut flipped = primitives::uv_sphere(1.0, 12, 8);
+        for t in (0..flipped.triangle_count()).step_by(3) { flipped.indices.swap(3 * t + 1, 3 * t + 2); }
+        assert!(distances(&flipped).iter().all(|d| d.is_infinite()), "flipped faces became creases");
+        // The same sphere flat shaded (split normals on every edge): its edges are hard.
+        let sphere = primitives::uv_sphere(1.0, 12, 8);
+        let mut builder = MeshBuilder::new("Flat sphere"); let material = builder.material("M");
+        for t in 0..sphere.triangle_count() {
+            let p = sphere.tri_positions(t); let uv = sphere.tri_uvs(t);
+            builder.push_triangle(material, [0, 1, 2].map(|i| Corner { position: p[i], uv: Some(uv[i]), normal: Some(sphere.geometric_normal(t)) }));
+        }
+        assert!(distances(&builder.build().unwrap()).iter().all(|d| d.is_finite() && *d < 0.2), "flat shaded facets lost their edges");
     }
 
     #[test]

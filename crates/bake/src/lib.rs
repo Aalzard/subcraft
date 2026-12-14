@@ -1671,3 +1671,5 @@ mod paint_map_tests;
 mod ao_backface_tests;
 #[cfg(test)]
 mod overlap_ao_tests;
+#[cfg(test)]
+mod lowpoly_tests;

@@ -39,13 +39,17 @@ pub fn texels(mesh: &Mesh, material_slot: u32, size: u32) -> Vec<Texel> {
         .filter(|(_, b)| b.1 != u32::MAX)
         .map(|(i, &(_, tri, bary))| {
             let sp = mesh.interpolate(tri as usize, bary[1], bary[2]);
+            // The face's outside is where its shading normal points. A face wound the other way
+            // (flipped faces from another tool) would otherwise start its rays under the surface
+            // and bake as a dark patch.
+            let geometric_normal = if sp.geometric_normal.dot(sp.normal) < 0.0 { -sp.geometric_normal } else { sp.geometric_normal };
             Texel {
                 index: i as u32,
                 tri,
                 position: sp.position,
                 normal: sp.normal,
                 tangent: sp.tangent,
-                geometric_normal: sp.geometric_normal,
+                geometric_normal,
             }
         })
         .collect()
