@@ -1,11 +1,13 @@
 //! Painter's tablet scroll: Ctrl+Alt + left drag scrolls whatever panel is under the pointer, so a
-//! pen user can scroll the layer stack, Properties or the Assets panel without a wheel.
+//! pen user can scroll the layer stack, Properties or the Assets panel without a wheel. A middle
+//! button drag does the same with no modifier (Blender's way, issue #798): handy with a pen's
+//! side button, and it never moves a slider since the press is held back.
 //!
 //! Runs on the raw input before egui sees it ([`PanelScroll::filter`] from `raw_input_hook`). The
 //! press is held back until the pointer moves past [`DRAG_START`]: a short click is then handed on
 //! as it was (so Ctrl+Alt+click still reaches widgets such as the mouse-shortcut capture pad), a
 //! drag becomes wheel events in points while egui's pointer stays where the press was, so the area
-//! that was under it keeps scrolling. The 3D and 2D views keep Ctrl+Alt+LMB as their pan: they
+//! that was under it keeps scrolling. The 3D and 2D views keep Ctrl+Alt+LMB and MMB as their pan: they
 //! register their rectangle and layer every frame ([`PanelScroll::add_view`]) and a press on them
 //! is left alone.
 
@@ -27,10 +29,11 @@ pub struct PanelScroll {
 enum Phase {
     #[default]
     Idle,
-    /// Ctrl+Alt press held back: where it was, its modifiers and where the pointer is now.
-    Held { press: Pos2, modifiers: Modifiers, now: Pos2 },
-    /// Scrolling: the last pointer position.
-    Scrolling { last: Pos2 },
+    /// Ctrl+Alt (left) or middle press held back: where it was, its button, its modifiers and
+    /// where the pointer is now.
+    Held { press: Pos2, button: PointerButton, modifiers: Modifiers, now: Pos2 },
+    /// Scrolling with `button` held: the last pointer position.
+    Scrolling { last: Pos2, button: PointerButton },
 }
 
 impl PanelScroll {
@@ -59,33 +62,34 @@ impl PanelScroll {
         let mut out = Vec::with_capacity(events.len());
         for event in events.drain(..) {
             match (self.phase, &event) {
-                (Phase::Idle, Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers })
-                    if modifiers.command && modifiers.alt && !self.on_view(*pos, layer_at) =>
+                (Phase::Idle, Event::PointerButton { pos, button, pressed: true, modifiers })
+                    if ((*button == PointerButton::Primary && modifiers.command && modifiers.alt) || *button == PointerButton::Middle)
+                        && !self.on_view(*pos, layer_at) =>
                 {
-                    self.phase = Phase::Held { press: *pos, modifiers: *modifiers, now: *pos };
+                    self.phase = Phase::Held { press: *pos, button: *button, modifiers: *modifiers, now: *pos };
                 }
-                (Phase::Held { press, modifiers, .. }, Event::PointerMoved(pos)) => {
+                (Phase::Held { press, button, modifiers, .. }, Event::PointerMoved(pos)) => {
                     if press.distance(*pos) > DRAG_START {
                         out.push(wheel(*pos - press));
-                        self.phase = Phase::Scrolling { last: *pos };
+                        self.phase = Phase::Scrolling { last: *pos, button };
                     } else {
-                        self.phase = Phase::Held { press, modifiers, now: *pos };
+                        self.phase = Phase::Held { press, button, modifiers, now: *pos };
                     }
                 }
-                (Phase::Held { press, modifiers, now }, Event::PointerButton { button: PointerButton::Primary, pressed: false, .. }) => {
+                (Phase::Held { press, button, modifiers, now }, Event::PointerButton { button: released, pressed: false, .. }) if *released == button => {
                     // A click: hand the held press on, then the release.
-                    out.push(Event::PointerButton { pos: press, button: PointerButton::Primary, pressed: true, modifiers });
+                    out.push(Event::PointerButton { pos: press, button, pressed: true, modifiers });
                     if now != press {
                         out.push(Event::PointerMoved(now));
                     }
                     out.push(event);
                     self.phase = Phase::Idle;
                 }
-                (Phase::Scrolling { last }, Event::PointerMoved(pos)) => {
+                (Phase::Scrolling { last, button }, Event::PointerMoved(pos)) => {
                     out.push(wheel(*pos - last));
-                    self.phase = Phase::Scrolling { last: *pos };
+                    self.phase = Phase::Scrolling { last: *pos, button };
                 }
-                (Phase::Scrolling { .. }, Event::PointerButton { button: PointerButton::Primary, pressed: false, .. }) => {
+                (Phase::Scrolling { button, .. }, Event::PointerButton { button: released, pressed: false, .. }) if *released == button => {
                     self.phase = Phase::Idle;
                 }
                 (Phase::Held { .. } | Phase::Scrolling { .. }, Event::PointerGone | Event::WindowFocused(false)) => {
@@ -171,6 +175,30 @@ mod tests {
         let out = run(&mut s, vec![release(pos2(11.0, 11.0))]);
         assert_eq!(out, vec![press(pos2(10.0, 10.0), CTRL_ALT), Event::PointerMoved(pos2(11.0, 11.0)), release(pos2(11.0, 11.0))]);
         assert!(!s.is_scrolling());
+    }
+
+    #[test]
+    fn a_middle_drag_over_a_panel_scrolls_and_a_middle_click_is_handed_on() {
+        // Issue #798: Blender-style middle drag scrolls any scrollable panel or menu, and the
+        // press never reaches a slider under it.
+        let middle = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Modifiers::NONE };
+        let mut s = PanelScroll::default();
+        let out = run(&mut s, vec![middle(pos2(10.0, 100.0), true), Event::PointerMoved(pos2(10.0, 80.0))]);
+        assert_eq!(wheels(&out), vec![vec2(0.0, -20.0)]);
+        assert!(!out.iter().any(|e| matches!(e, Event::PointerButton { .. })), "{out:?}");
+        // A left press while scrolling is not the end of it; the middle release is.
+        let out = run(&mut s, vec![Event::PointerMoved(pos2(10.0, 70.0)), middle(pos2(10.0, 70.0), false)]);
+        assert_eq!(wheels(&out), vec![vec2(0.0, -10.0)]);
+        assert!(!s.is_scrolling());
+        // A click (e.g. a middle-button shortcut being recorded) goes through unchanged.
+        let click = vec![middle(pos2(5.0, 5.0), true), middle(pos2(5.0, 5.0), false)];
+        assert_eq!(run(&mut s, click.clone()), click);
+        // On the 3D or 2D view the middle button stays their pan.
+        let view = Rect::from_min_max(pos2(100.0, 0.0), pos2(500.0, 400.0));
+        s.add_view(view, view_layer());
+        s.begin_frame();
+        let pan = vec![middle(pos2(200.0, 200.0), true), Event::PointerMoved(pos2(200.0, 150.0))];
+        assert_eq!(run(&mut s, pan.clone()), pan);
     }
 
     #[test]
