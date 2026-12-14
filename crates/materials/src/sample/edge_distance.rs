@@ -86,9 +86,8 @@ impl SurfaceEdges {
             let shading: Vec3 = mesh.tri(t).iter().filter_map(|&v| mesh.normals.get(v as usize)).sum();
             if n.dot(shading) < 0.0 { -n } else { n }
         }).collect();
-        for t in 0..mesh.triangle_count() {
+        for (t, &normal) in normals.iter().enumerate() {
             let object = mesh.tri_object.get(t).copied().flatten();
-            let normal = normals[t];
             triangles.push(mesh.tri(t).map(|v| {
                 let p = normalize(mesh.positions[v as usize]);
                 let cell = p.to_array().map(|x| (x / epsilon).floor() as i64);
