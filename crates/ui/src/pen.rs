@@ -920,6 +920,22 @@ pub fn properties(state: &mut UiState, ui: &mut Ui, path: &PenPath, now: f64) {
         if ui.add_enabled(path.anchors.len() > 1, egui::Button::new("Reverse")).on_hover_text("Run the path the other way: stamps and a ribbon's image start from the other end").clicked()
             && let Err(e) = state.pen.reverse_path(&state.session) { state.set_status(e.to_string(), now); }
     });
+    // Mirror the path across the model's symmetry plane (issue #796): copy-paste the path first
+    // to keep both sides.
+    ui.horizontal(|ui| {
+        ui.label("Mirror path");
+        for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+            if ui.add_enabled(!path.anchors.is_empty(), egui::Button::new(label))
+                .on_hover_text(format!("Move every point and tangent of this path to its mirror image across the {label} symmetry plane, on the model in 3D (works with rotated or separate UV islands). Copy and paste the path first to keep the original"))
+                .clicked()
+            {
+                match state.pen.mirror_path(&state.session, axis) {
+                    Ok(()) => state.set_status(format!("Path mirrored across {label}"), now),
+                    Err(e) => state.set_status(e.to_string(), now),
+                }
+            }
+        }
+    });
     // Painter's path display settings.
     egui::CollapsingHeader::new("Display").id_salt("pen_display").default_open(false).show(ui, |ui| {
         let d = &mut state.pen_display;
