@@ -325,8 +325,22 @@ pub fn uv_input(state: &mut UiState, ui: &Ui, response: &egui::Response, image: 
     if state.tool != Tool::Pen || ui.ctx().egui_wants_keyboard_input() { return; }
     let (pointer, pressed, down, alt, separate) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.primary_pressed(), i.pointer.primary_down(), i.modifiers.alt, i.modifiers.shift));
     let Some(pointer) = pointer else { return; };
-    if alt { return; }
     let map = |uv: Vec2| Some(image.to_px(uv));
+    // Alt+click on a point deletes it (issue #797); Alt+drag still pans.
+    let alt_press = egui::Id::new("pen_uv_alt_press");
+    if alt && pressed && response.hovered() {
+        let anchor = state.pen.preview(&state.session).and_then(|p| hit(p, None, pointer, map)).filter(|h| h.handle == Handle::Anchor).map(|h| h.anchor);
+        ui.data_mut(|d| match anchor {
+            Some(a) => { d.insert_temp(alt_press, (a, pointer)); }
+            None => { d.remove::<(subcraft_core::AnchorId, egui::Pos2)>(alt_press); }
+        });
+    } else if !down && let Some((a, start)) = ui.data(|d| d.get_temp::<(subcraft_core::AnchorId, egui::Pos2)>(alt_press)) {
+        ui.data_mut(|d| d.remove::<(subcraft_core::AnchorId, egui::Pos2)>(alt_press));
+        if alt && start.distance(pointer) < 4.0 && let Err(e) = state.pen.delete_point(&state.session, a) {
+            state.set_status(format!("Pen: {e}"), ui.input(|i| i.time));
+        }
+    }
+    if alt { return; }
     let uv = image.to_uv(pointer);
     if pressed && response.hovered() {
         let target = state.pen.preview(&state.session).and_then(|p| hit(p, state.pen.selected_anchor(), pointer, map));
@@ -960,7 +974,7 @@ pub fn properties(state: &mut UiState, ui: &mut Ui, path: &PenPath, now: f64) {
         if let Err(e) = state.pen.set_path(&state.session, path) { state.set_status(e.to_string(), now); }
         if !ui.input(|i| i.pointer.primary_down()) && let Err(e) = state.pen.release(&state.session) { state.set_status(e.to_string(), now); }
     }
-    crate::widgets::hint(ui, "Click to add a point; drag on creation for Bézier handles. Drag points or handles to edit; Shift breaks the mirrored handle. Enter finishes, Esc cancels an edit, Delete removes a point. Middle/Alt drag pans in 2D.");
+    crate::widgets::hint(ui, "Click to add a point; drag on creation for Bézier handles. Drag points or handles to edit; Shift breaks the mirrored handle. Enter finishes, Esc cancels an edit, Delete or Alt+click removes a point. Middle/Alt drag pans in 2D.");
 }
 
 #[cfg(test)]

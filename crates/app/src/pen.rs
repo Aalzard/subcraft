@@ -409,6 +409,13 @@ impl PenEditor {
         self.set_selected(None); self.release(session)
     }
 
+    /// Delete point `id` of the path on screen (Alt+click on it), as one undo step.
+    pub fn delete_point(&mut self, session: &Session, id: AnchorId) -> Result<(), CommandError> {
+        if !self.preview(session).is_some_and(|p| p.anchors.iter().any(|a| a.id == id)) { return Ok(()); }
+        self.select_points(session, &[id], false);
+        self.delete_anchor(session)
+    }
+
     /// Insert a point on segment `segment` at curve parameter `t` (a click on the curve), keeping
     /// the curve's shape; the new point is selected.
     pub fn insert_point(&mut self, session: &Session, segment: usize, t: f32) -> Result<(), CommandError> {

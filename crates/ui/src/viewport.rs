@@ -461,6 +461,28 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     state.pen_pressure = carried;
     // The toolbar's pressure curve (a mouse reports 1, which every curve keeps).
     let stroke_pressure = state.recovery.prefs.viewport.pressure_curve.apply(stroke_pressure);
+    // Alt+click on a pen point deletes it (issue #797). Alt+drag still orbits: only a press and
+    // release on the same point, without moving, deletes.
+    if !bake_mode && state.tool == Tool::Pen && !stencil_edit && !typing && let Some(p) = pointer {
+        let id = egui::Id::new("pen_alt_press");
+        if alt && primary_pressed && response.hovered() {
+            let map = |uv: Vec2| pen_position(state, &camera, rect, uv);
+            let anchor = state.pen.preview(&state.session).and_then(|path| crate::pen::hit(path, None, p, map))
+                .filter(|h| h.handle == subcraft_app::pen::Handle::Anchor).map(|h| h.anchor);
+            ui.data_mut(|d| match anchor {
+                Some(a) => { d.insert_temp(id, (a, p)); }
+                None => { d.remove::<(subcraft_core::AnchorId, Pos2)>(id); }
+            });
+        } else if !primary_down && let Some((a, start)) = ui.data(|d| d.get_temp::<(subcraft_core::AnchorId, Pos2)>(id)) {
+            ui.data_mut(|d| d.remove::<(subcraft_core::AnchorId, Pos2)>(id));
+            if alt && start.distance(p) < 4.0 {
+                match state.pen.delete_point(&state.session, a) {
+                    Ok(()) => state.set_status("Pen point deleted", now),
+                    Err(e) => state.set_status(format!("Pen: {e}"), now),
+                }
+            }
+        }
+    }
     if !bake_mode && state.tool == Tool::Pen && !picking && !alt && !stencil_edit && !typing && let Some(p) = pointer {
             if primary_pressed && response.hovered() {
                 let map = |uv: Vec2| pen_position(state, &camera, rect, uv);

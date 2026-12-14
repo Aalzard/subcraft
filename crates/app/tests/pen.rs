@@ -439,3 +439,19 @@ fn needle_holes_are_a_companion_path_in_the_gaps_of_the_stitches() {
     s.execute(Command::Undo).unwrap();
     assert!(s.selected_texture_set().layers.iter().all(|l| l.name != "Stitch: Seam Holes"));
 }
+
+#[test]
+fn delete_point_removes_that_point_as_one_undo_step() {
+    // Issue #797: Alt+click on a point deletes it, whatever point was selected.
+    let mut s = session(); let mut editor = PenEditor::default();
+    for x in [0.2, 0.4, 0.6] { point(&mut editor, &mut s, Vec2::new(x, 0.5)); }
+    let ids: Vec<_> = pen(&s).anchors.iter().map(|a| a.id).collect();
+    let count = s.history().entries().len();
+    editor.delete_point(&s, ids[1]).unwrap(); finish(&mut editor, &mut s);
+    assert_eq!(pen(&s).anchors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ids[0], ids[2]]);
+    assert_eq!(s.history().entries().len(), count + 1);
+    // A point of no path on screen does nothing.
+    editor.delete_point(&s, ids[1]).unwrap();
+    assert!(!editor.is_pending());
+    s.execute(Command::Undo).unwrap(); assert_eq!(pen(&s).anchors.len(), 3);
+}
