@@ -918,6 +918,15 @@ fn bake_core(
     if samples.is_empty() {
         return Err(BakeError::NoTexels);
     }
+    // Texels where UV islands overlap, for the AO map (empty when nothing overlaps).
+    let overlaps = if settings.maps.contains(&MeshMapKind::AmbientOcclusion) { surface::overlapping_texels(low, input.material_slot, size, &samples) } else { Vec::new() };
+    if !overlaps.is_empty() {
+        let mut texels: Vec<u32> = overlaps.iter().map(|t| t.index).collect();
+        texels.sort_unstable();
+        texels.dedup();
+        progress.warn(format!("UVs overlap on {} texels ({:.1}%): stacked or mirrored islands share one texture. Ambient occlusion keeps the least occluded copy; other maps use one of them.",
+            texels.len(), 100.0 * texels.len() as f32 / samples.len() as f32));
+    }
     let detail_geo = input.high.unwrap_or(input.low);
     let diag = low.bounds.diagonal().max(detail_geo.mesh.bounds.diagonal()).max(1e-6);
     let bias = diag * 2e-4;
@@ -1138,9 +1147,7 @@ fn bake_core(
                 }
                 let comps = kind.components();
                 // Per-texel evaluation, chunked for cancellation and progress.
-                let eval = |i: usize| -> [f32; 3] {
-                    let t = &samples[i];
-                    let d = &details.as_ref().map_or_else(|| project(t), |details| details[i]);
+                let eval_at = |t: &Texel, d: &Detail| -> [f32; 3] {
                     match kind {
                         MeshMapKind::Normal => {
                             let n = t.normal.normalize_or(t.geometric_normal);
@@ -1290,6 +1297,10 @@ fn bake_core(
                         }
                     }
                 };
+                let eval = |i: usize| -> [f32; 3] {
+                    let t = &samples[i];
+                    eval_at(t, &details.as_ref().map_or_else(|| project(t), |details| details[i]))
+                };
                 let mut started = Instant::now();
                 let mut backend = match &projected_on {
                     Some(gpu) => format!("CPU, projection on {gpu}"),
@@ -1326,6 +1337,17 @@ fn bake_core(
                         values
                     }
                 };
+                if kind == MeshMapKind::AmbientOcclusion && !overlaps.is_empty() {
+                    // Stacked or mirrored islands: one texel stands for several surfaces. A copy
+                    // buried in or tucked under other geometry must not print its dark AO onto the
+                    // visible copy as random black spots, so the texel keeps its most open copy.
+                    let others: Vec<(u32, [f32; 3])> = overlaps.par_iter().map(|t| (t.index, eval_at(t, &project(t)))).collect();
+                    for (index, value) in others {
+                        if let Ok(k) = samples.binary_search_by_key(&index, |t| t.index) && value[0] > values[k][0] {
+                            values[k] = value;
+                        }
+                    }
+                }
                 if kind == MeshMapKind::Curvature && !settings.curvature_tonemap.is_identity() {
                     // Measured over this bake's covered texels only (one texture set or UDIM tile).
                     let mut raw: Vec<f32> = values.iter().map(|v| v[0]).collect();
@@ -1647,3 +1669,5 @@ mod opacity_tests;
 mod paint_map_tests;
 #[cfg(test)]
 mod ao_backface_tests;
+#[cfg(test)]
+mod overlap_ao_tests;

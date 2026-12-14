@@ -12,6 +12,8 @@ use subcraft_mesh::{Bvh, Mesh};
 const ROUNDED_EDGE_RADIUS: f32 = 0.12;
 /// Least total turn (radians) across a rounded band for it to count as an edge (about 17 degrees).
 const MIN_ROUNDED_TURN: f32 = 0.3;
+/// Cosine of the least turn (60 degrees) for an edge shaded smooth to count as a crease.
+const SMOOTH_CREASE_COSINE: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy)]
 struct Segment(Vec3, Vec3);
@@ -98,6 +100,16 @@ impl SurfaceEdges {
             }));
         }
         let normals: Vec<_> = (0..triangles.len()).map(|t| mesh.geometric_normal(t)).collect();
+        // Whether the shading normals of triangles t and u agree at both ends (nodes a, b) of
+        // their shared edge.
+        let shaded = mesh.normals.len() == mesh.positions.len();
+        let corner_normal = |nodes: &[usize; 3], t: usize, node: usize| nodes.iter().position(|&n| n == node).map(|k| mesh.normals[mesh.tri(t)[k] as usize]);
+        let shaded_smooth = |tn: &[usize; 3], t: usize, un: &[usize; 3], u: usize, a: usize, b: usize| {
+            shaded && [a, b].iter().all(|&node| match (corner_normal(tn, t, node), corner_normal(un, u, node)) {
+                (Some(x), Some(y)) => x.dot(y) > 0.9999,
+                _ => false,
+            })
+        };
         let centers: Vec<_> = triangles.iter().map(|v| (positions[v[0]] + positions[v[1]] + positions[v[2]]) / 3.0).collect();
         let mut incident = BTreeMap::<(usize, usize), Vec<usize>>::new();
         for (t, v) in triangles.iter().enumerate() {
@@ -117,8 +129,12 @@ impl SurfaceEdges {
             if let [t, u] = faces.as_slice() {
                 let cosine = normals[*t].dot(normals[*u]);
                 if cosine > 0.99999 { union.join(*t, *u); }
-                // Ignore tessellation of smooth surfaces; retain actual convex creases >20°.
-                if cosine < 0.9396926 && (normals[*u] - normals[*t]).dot(centers[*u] - centers[*t]) > 1e-7 {
+                // Ignore tessellation of smooth surfaces; retain actual convex creases >20°. An
+                // edge the model shades smooth (one shading normal on both sides) is a facet of a
+                // low-poly curve, not a worn edge, unless it turns sharply (above 60°).
+                let smooth = shaded_smooth(&triangles[*t], *t, &triangles[*u], *u, a, b);
+                let limit = if smooth { SMOOTH_CREASE_COSINE } else { 0.9396926 };
+                if cosine < limit && (normals[*u] - normals[*t]).dot(centers[*u] - centers[*t]) > 1e-7 {
                     sources.push((a, b, *t, *u));
                 }
             }
@@ -421,6 +437,58 @@ mod tests {
             let [a, b, c] = mesh.tri_positions(t);
             assert!(field.distance(t, ((a + b + c) / 3.0 + Vec3::ONE) * 0.5).is_infinite());
         }
+    }
+
+    /// Low-poly prism: `sides` flat facets shaded smooth (radial normals) and hard caps, or a box
+    /// with every corner shaded smooth (`sides` = 4, `box_corners`).
+    fn smooth_prism(sides: u32, box_corners: bool) -> Mesh {
+        let mut b = MeshBuilder::new("Low poly"); let m = b.material("M");
+        let ring = |i: u32, y: f32| { let a = std::f32::consts::TAU * (i as f32 + 0.5) / sides as f32; Vec3::new(a.cos(), y, a.sin()) };
+        let shade = |p: Vec3| if box_corners { p.normalize() } else { Vec3::new(p.x, 0.0, p.z).normalize() };
+        let uv = Some(Vec2::ZERO);
+        let mut tri = |c: [Vec3; 3], n: [Vec3; 3]| { b.push_triangle(m, [0, 1, 2].map(|k| Corner { position: c[k], normal: Some(n[k]), uv })); };
+        for i in 0..sides {
+            let q = [ring(i, -1.0), ring(i + 1, -1.0), ring(i + 1, 1.0), ring(i, 1.0)];
+            tri([q[0], q[2], q[1]], [q[0], q[2], q[1]].map(shade));
+            tri([q[0], q[3], q[2]], [q[0], q[3], q[2]].map(shade));
+            for y in [-1.0f32, 1.0] {
+                let c = [Vec3::new(0.0, y, 0.0), ring(i, y), ring(i + 1, y)];
+                let n = if box_corners { c.map(|p| if p.x == 0.0 { Vec3::Y * y } else { p.normalize() }) } else { [Vec3::Y * y; 3] };
+                if y > 0.0 { tri([c[0], c[2], c[1]], [n[0], n[2], n[1]]); } else { tri(c, n); }
+            }
+        }
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn smooth_shaded_low_poly_facets_are_not_worn_edges() {
+        // A 10-sided low-poly cylinder: each side edge turns 36 degrees but is shaded smooth, so
+        // only the hard cap rims wear (the facet edges used to get a line each).
+        let mesh = smooth_prism(10, false);
+        let field = SurfaceEdges::new(&mesh);
+        let extent = mesh.bounds.extent().max_element();
+        let mut checked = 0;
+        for t in 0..mesh.triangle_count() {
+            if mesh.geometric_normal(t).y.abs() > 0.5 { continue; }
+            let [a, b, c] = mesh.tri_positions(t);
+            // On the side face, beside its edge with the next facet, half way up.
+            let mut p = (a + b + c) / 3.0;
+            p.y = 0.0;
+            let got = field.distance(t, (p - mesh.bounds.min) / extent);
+            assert!(got > 0.9 / extent, "facet edge counted as a worn edge: {got}");
+            checked += 1;
+        }
+        assert!(checked >= 10);
+        // A box shaded smooth all over still wears on its 90 degree edges.
+        let cube = smooth_prism(4, true);
+        let field = SurfaceEdges::new(&cube);
+        let extent = cube.bounds.extent().max_element();
+        let side = (0..cube.triangle_count()).find(|&t| cube.geometric_normal(t).y.abs() < 0.5).unwrap();
+        let [a, b, c] = cube.tri_positions(side);
+        let p = (a + b + c) / 3.0;
+        let along = Vec3::new(p.x, -0.95, p.z);
+        let got = field.distance(side, (along - cube.bounds.min) / extent);
+        assert!(got < 0.1 / extent, "90 degree smooth edge lost: {got}");
     }
 
     #[test]
