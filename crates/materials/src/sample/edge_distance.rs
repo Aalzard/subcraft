@@ -12,6 +12,12 @@ use subcraft_mesh::{Bvh, Mesh};
 const ROUNDED_EDGE_RADIUS: f32 = 0.12;
 /// Least total turn (radians) across a rounded band for it to count as an edge (about 17 degrees).
 const MIN_ROUNDED_TURN: f32 = 0.3;
+/// Corner normals of two faces closer than this (about 2.5 degrees) are one smooth vertex.
+const SMOOTH_CORNER_COSINE: f32 = 0.999;
+/// A convex edge shaded smoothly across is still a crease when its faces meet sharper than this
+/// (60 degrees of turn, cosine 0.5): a box with averaged normals keeps its edges, low poly
+/// facets of a curved surface do not.
+const SMOOTH_CREASE_COSINE: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy)]
 struct Segment(Vec3, Vec3);
@@ -73,9 +79,16 @@ impl SurfaceEdges {
         let mut positions: Vec<Vec3> = Vec::new();
         let mut node_normals: Vec<Vec3> = Vec::new();
         let mut triangles = Vec::with_capacity(mesh.triangle_count());
+        // Face normals on the side the shading normals point to: a face wound the other way
+        // (flipped faces) would otherwise read as a fold with its neighbours, a fake crease.
+        let normals: Vec<Vec3> = (0..mesh.triangle_count()).map(|t| {
+            let n = mesh.geometric_normal(t);
+            let shading: Vec3 = mesh.tri(t).iter().filter_map(|&v| mesh.normals.get(v as usize)).sum();
+            if n.dot(shading) < 0.0 { -n } else { n }
+        }).collect();
         for t in 0..mesh.triangle_count() {
             let object = mesh.tri_object.get(t).copied().flatten();
-            let normal = mesh.geometric_normal(t);
+            let normal = normals[t];
             triangles.push(mesh.tri(t).map(|v| {
                 let p = normalize(mesh.positions[v as usize]);
                 let cell = p.to_array().map(|x| (x / epsilon).floor() as i64);
@@ -97,7 +110,6 @@ impl SurfaceEdges {
                 })
             }));
         }
-        let normals: Vec<_> = (0..triangles.len()).map(|t| mesh.geometric_normal(t)).collect();
         let centers: Vec<_> = triangles.iter().map(|v| (positions[v[0]] + positions[v[1]] + positions[v[2]]) / 3.0).collect();
         let mut incident = BTreeMap::<(usize, usize), Vec<usize>>::new();
         for (t, v) in triangles.iter().enumerate() {
@@ -111,6 +123,15 @@ impl SurfaceEdges {
         let mut union = Union((0..triangles.len()).collect());
         let mut sources = Vec::new();
         let mut adjacency = vec![Vec::new(); positions.len()];
+        // The shading normal of triangle `t` at node `node`.
+        let corner_normal = |t: usize, node: usize| -> Option<Vec3> {
+            let k = triangles[t].iter().position(|&v| v == node)?;
+            mesh.normals.get(mesh.tri(t)[k] as usize).copied()
+        };
+        // Shaded smoothly across the edge: both faces share the corner normals at both ends.
+        let smooth_across = |a: usize, b: usize, t: usize, u: usize| [a, b].iter().all(|&node| {
+            matches!((corner_normal(t, node), corner_normal(u, node)), (Some(p), Some(q)) if p.dot(q) > SMOOTH_CORNER_COSINE)
+        });
         for (&(a, b), faces) in &incident {
             let length = positions[a].distance(positions[b]);
             adjacency[a].push((b, length)); adjacency[b].push((a, length));
@@ -118,7 +139,12 @@ impl SurfaceEdges {
                 let cosine = normals[*t].dot(normals[*u]);
                 if cosine > 0.99999 { union.join(*t, *u); }
                 // Ignore tessellation of smooth surfaces; retain actual convex creases >20°.
-                if cosine < 0.9396926 && (normals[*u] - normals[*t]).dot(centers[*u] - centers[*t]) > 1e-7 {
+                // A low poly baked on itself is smooth shaded over facets that turn 20-45°
+                // each: those are one curved surface, not edges (the rounded-edge pass below
+                // reads them from the shading). Only a hard edge (split normals) or a really
+                // sharp smooth-shaded corner is a crease.
+                let limit = if smooth_across(a, b, *t, *u) { SMOOTH_CREASE_COSINE } else { 0.9396926 };
+                if cosine < limit && (normals[*u] - normals[*t]).dot(centers[*u] - centers[*t]) > 1e-7 {
                     sources.push((a, b, *t, *u));
                 }
             }
@@ -448,6 +474,52 @@ mod tests {
             }
         }
         assert!(checked > 50);
+    }
+
+    /// The nearest crease distance at the middle of every triangle (normalized frame).
+    fn crease_distances(mesh: &Mesh) -> Vec<f32> {
+        let field = SurfaceEdges::new(mesh);
+        let extent = mesh.bounds.extent().max_element();
+        (0..mesh.triangle_count()).map(|t| {
+            let [a, b, c] = mesh.tri_positions(t);
+            field.distance(t, ((a + b + c) / 3.0 - mesh.bounds.min) / extent)
+        }).collect()
+    }
+
+    #[test]
+    fn smooth_shaded_low_poly_facets_are_not_creases() {
+        // A low poly sphere and torus, smooth shaded, baked on themselves: their facets turn
+        // 22-45 degrees, but they are one curved surface. Edge wear must not outline every polygon.
+        for mesh in [primitives::uv_sphere(1.0, 12, 8), primitives::torus(0.8, 0.35, 16, 8)] {
+            assert!(crease_distances(&mesh).iter().all(|d| d.is_infinite()), "{}: facet edges became creases", mesh.name);
+        }
+        // Flipped faces (winding against the shading normals) are no folds either.
+        let mut flipped = primitives::uv_sphere(1.0, 12, 8);
+        for t in (0..flipped.triangle_count()).step_by(3) { flipped.indices.swap(3 * t + 1, 3 * t + 2); }
+        assert!(crease_distances(&flipped).iter().all(|d| d.is_infinite()), "flipped faces became creases");
+    }
+
+    #[test]
+    fn hard_edges_and_sharp_smooth_shaded_corners_stay_creases() {
+        // The same 12-sided sphere flat shaded (split normals on every edge): its edges are hard.
+        let sphere = primitives::uv_sphere(1.0, 12, 8);
+        let mut builder = MeshBuilder::new("Flat sphere"); let material = builder.material("M");
+        for t in 0..sphere.triangle_count() {
+            let p = sphere.tri_positions(t); let uv = sphere.tri_uvs(t);
+            builder.push_triangle(material, [0, 1, 2].map(|i| Corner { position: p[i], uv: Some(uv[i]), normal: Some(sphere.geometric_normal(t)) }));
+        }
+        let flat = builder.build().unwrap();
+        assert!(crease_distances(&flat).iter().all(|d| d.is_finite() && *d < 0.2), "flat shaded facets lost their edges");
+        // A box with averaged corner normals: its 90 degree edges are still edges.
+        let mut builder = MeshBuilder::new("Smooth box"); let material = builder.material("M");
+        let cube = primitives::cube(2.0);
+        for t in 0..cube.triangle_count() {
+            let p = cube.tri_positions(t); let uv = cube.tri_uvs(t);
+            builder.push_triangle(material, [0, 1, 2].map(|i| Corner { position: p[i], uv: Some(uv[i]), normal: Some(p[i].signum().normalize()) }));
+        }
+        let smooth_box = builder.build().unwrap();
+        let d = crease_distances(&smooth_box);
+        assert!(d.iter().all(|d| d.is_finite() && *d <= 0.5), "smooth shaded box lost its edges: {:?}", d.iter().fold(0.0f32, |a, b| a.max(*b)));
     }
 
     #[test]

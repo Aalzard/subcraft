@@ -51,8 +51,20 @@ fn main() -> Result<(), String> {
         "torus" => primitives::torus(0.8, 0.35, 48, 24),
         "sphere" => primitives::uv_sphere(1.0, 64, 32),
         "slab" => primitives::thin_slab(2.2, 1.4, 0.25),
+        // Low poly, smooth shaded: facets turn 30-45 degrees, like a game model baked on itself.
+        "lowsphere" => primitives::uv_sphere(1.0, 12, 8),
+        "lowtorus" => primitives::torus(0.8, 0.35, 16, 8),
+        // Any model file, scaled to fit the camera: `file:<path>`.
+        path if path.starts_with("file:") => {
+            let mut m = subcraft_mesh::import_mesh(std::path::Path::new(&path[5..])).map_err(|e| format!("{e:?}"))?.mesh;
+            let (c, e) = (m.bounds.center(), m.bounds.extent().max_element().max(1e-6));
+            for p in &mut m.positions { *p = (*p - c) * (2.0 / e); }
+            m.bounds = subcraft_mesh::mesh::Aabb::from_points(m.positions.iter().copied());
+            m
+        }
         _ => primitives::sample_crate(),
     };
+    let shape = shape.rsplit(['/', '\\']).next().unwrap_or(shape).trim_start_matches("file:");
     let bvh = Bvh::build(&mesh);
     let mut s = Session::new(mesh.clone(), size);
     let sets: Vec<_> = s.document().texture_sets.iter().map(|t| (t.id, t.material_slot)).collect();
