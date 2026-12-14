@@ -829,6 +829,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Choose…", "選擇…"),
     ("Default UV scale for materials", "材質的預設 UV 縮放"),
     ("Inverse direction", "反轉方向"),
+    ("Zoom axis", "縮放軸向"),
+    ("Which way a zoom drag (Alt+RMB) moves the camera: Vertical, down zooms out; Horizontal, right zooms in.", "縮放拖曳（Alt+右鍵）移動攝影機的方向：垂直時向下拉為拉遠；水平時向右拉為拉近。"),
     ("Rotation speed", "旋轉速度"),
     ("Show world axes", "顯示世界座標軸"),
     ("Temporary files", "暫存檔案"),

@@ -829,6 +829,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Choose…", "선택…"),
     ("Default UV scale for materials", "머티리얼 기본 UV 배율"),
     ("Inverse direction", "방향 반전"),
+    ("Zoom axis", "줌 축"),
+    ("Which way a zoom drag (Alt+RMB) moves the camera: Vertical, down zooms out; Horizontal, right zooms in.", "줌 드래그(Alt+우클릭)가 카메라를 움직이는 방향: 세로는 아래로 끌면 축소, 가로는 오른쪽으로 끌면 확대."),
     ("Rotation speed", "회전 속도"),
     ("Show world axes", "월드 축 표시"),
     ("Temporary files", "임시 파일"),

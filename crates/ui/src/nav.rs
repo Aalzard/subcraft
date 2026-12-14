@@ -386,6 +386,8 @@ pub struct CameraSpeed {
     /// Zoom-drag speed multiplier, and dragging the other way to zoom in.
     pub zoom: f32,
     pub zoom_invert: bool,
+    /// Which way a zoom drag is read (Painter's Navigation > Zoom > Zoom axis, issue #795).
+    pub zoom_axis: ZoomAxis,
     /// Mouse wheel zoom speed multiplier, and turning the wheel the other way to zoom in.
     pub wheel: f32,
     pub wheel_invert: bool,
@@ -393,7 +395,24 @@ pub struct CameraSpeed {
 
 impl Default for CameraSpeed {
     fn default() -> Self {
-        Self { rotation: 1.0, zoom: 1.0, zoom_invert: false, wheel: 1.0, wheel_invert: false }
+        Self { rotation: 1.0, zoom: 1.0, zoom_invert: false, zoom_axis: ZoomAxis::Vertical, wheel: 1.0, wheel_invert: false }
+    }
+}
+
+/// The drag direction that zooms the 3D view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ZoomAxis {
+    /// Down zooms out, up zooms in.
+    #[default]
+    Vertical,
+    /// Left zooms out, right zooms in.
+    Horizontal,
+}
+
+impl ZoomAxis {
+    pub const ALL: [ZoomAxis; 2] = [ZoomAxis::Vertical, ZoomAxis::Horizontal];
+    pub fn label(self) -> &'static str {
+        match self { ZoomAxis::Vertical => "Vertical", ZoomAxis::Horizontal => "Horizontal" }
     }
 }
 
@@ -410,10 +429,12 @@ impl CameraSpeed {
         d * Self::clamped(self.rotation)
     }
 
-    /// Distance factor of a zoom drag of `dy` pixels (down zooms out unless inverted).
-    pub fn drag_zoom(&self, dy: f32) -> f32 {
+    /// Distance factor of a zoom drag of `d` pixels along the zoom axis: down (vertical) or left
+    /// (horizontal) zooms out unless inverted.
+    pub fn drag_zoom(&self, d: Vec2) -> f32 {
         let sign = if self.zoom_invert { -1.0 } else { 1.0 };
-        (dy * 0.01 * Self::clamped(self.zoom) * sign).exp()
+        let along = match self.zoom_axis { ZoomAxis::Vertical => d.y, ZoomAxis::Horizontal => -d.x };
+        (along * 0.01 * Self::clamped(self.zoom) * sign).exp()
     }
 
     /// Distance factor of a wheel step in the 3D view. `scroll` is egui's: > 0 when the wheel
@@ -459,21 +480,29 @@ mod tests {
         let normal = CameraSpeed::default();
         // The defaults are the factors the 3D view always used.
         assert_eq!(normal.orbit(Vec2::new(10.0, -4.0)), Vec2::new(10.0, -4.0));
-        assert_eq!(normal.drag_zoom(20.0), (20.0f32 * 0.01).exp());
+        assert_eq!(normal.drag_zoom(Vec2::new(7.0, 20.0)), (20.0f32 * 0.01).exp());
         assert_eq!(normal.wheel_zoom(50.0), (-50.0f32 * 0.0015).exp());
         assert!(normal.wheel_zoom(50.0) < 1.0, "wheel up comes closer");
         let fast = CameraSpeed { rotation: 2.0, zoom: 3.0, wheel: 0.5, ..normal };
         assert_eq!(fast.orbit(Vec2::new(10.0, -4.0)), Vec2::new(20.0, -8.0));
-        assert!((fast.drag_zoom(20.0).ln() - 3.0 * normal.drag_zoom(20.0).ln()).abs() < 1e-5);
+        assert!((fast.drag_zoom(Vec2::new(7.0, 20.0)).ln() - 3.0 * normal.drag_zoom(Vec2::new(7.0, 20.0)).ln()).abs() < 1e-5);
         assert!((fast.wheel_zoom(50.0).ln() - 0.5 * normal.wheel_zoom(50.0).ln()).abs() < 1e-5);
         let inverted = CameraSpeed { zoom_invert: true, wheel_invert: true, ..normal };
-        assert!((inverted.drag_zoom(20.0) * normal.drag_zoom(20.0) - 1.0).abs() < 1e-5, "the drag goes the other way");
+        assert!((inverted.drag_zoom(Vec2::new(7.0, 20.0)) * normal.drag_zoom(Vec2::new(7.0, 20.0)) - 1.0).abs() < 1e-5, "the drag goes the other way");
         assert!(inverted.wheel_zoom(50.0) > 1.0, "wheel up moves away");
         // Out-of-range or broken values stay usable.
         let wild = CameraSpeed { rotation: 100.0, zoom: f32::NAN, wheel: -3.0, ..normal };
         assert_eq!(wild.orbit(Vec2::X), Vec2::X * 5.0);
-        assert_eq!(wild.drag_zoom(20.0), normal.drag_zoom(20.0));
+        assert_eq!(wild.drag_zoom(Vec2::new(7.0, 20.0)), normal.drag_zoom(Vec2::new(7.0, 20.0)));
         assert!((wild.wheel_zoom(50.0).ln() - 0.1 * normal.wheel_zoom(50.0).ln()).abs() < 1e-5);
+        // Horizontal zoom axis (issue #795): right comes closer, a vertical drag does nothing.
+        let horizontal = CameraSpeed { zoom_axis: ZoomAxis::Horizontal, ..normal };
+        assert_eq!(horizontal.drag_zoom(Vec2::new(-20.0, 7.0)), normal.drag_zoom(Vec2::new(7.0, 20.0)));
+        assert!(horizontal.drag_zoom(Vec2::new(20.0, 0.0)) < 1.0, "right zooms in");
+        assert_eq!(horizontal.drag_zoom(Vec2::new(0.0, 30.0)), 1.0);
+        // Saved preferences from before keep the vertical axis.
+        let old: CameraSpeed = serde_json::from_str(r#"{"rotation":1.0,"zoom":2.0}"#).unwrap();
+        assert_eq!(old.zoom_axis, ZoomAxis::Vertical);
         // Older preference files without the group load the defaults.
         let p: crate::recovery::Preferences = serde_json::from_str(r#"{"nav_scheme":"Painter"}"#).unwrap();
         assert_eq!(p.camera_speed, normal);
