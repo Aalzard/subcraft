@@ -55,6 +55,42 @@ pub fn texels(mesh: &Mesh, material_slot: u32, size: u32) -> Vec<Texel> {
         .collect()
 }
 
+/// How deep (texels) inside two triangles a texel centre must be for their UVs to overlap.
+const OVERLAP_DEPTH: f32 = 0.3;
+
+/// The other surfaces of texels where UV islands overlap (stacked or mirrored islands):
+/// for every texel of `primary` (from [`texels`], sorted by index) whose centre lies well inside
+/// more than one triangle, a sample of each triangle it did not pick. Triangles that only share
+/// an edge never overlap here.
+pub fn overlapping_texels(mesh: &Mesh, material_slot: u32, size: u32, primary: &[Texel]) -> Vec<Texel> {
+    let n = (size * size) as usize;
+    let full = IRect::from_size(size, size);
+    let deep = |mut visit: Box<dyn FnMut(usize, u32, [f32; 3]) + '_>| {
+        for t in mesh.material_triangles(material_slot) {
+            let uv: [Vec2; 3] = mesh.tri_uvs(t);
+            raster_triangle(uv, size, size, full, 0.0, |h| {
+                if h.inside && h.distance < -OVERLAP_DEPTH {
+                    visit((h.y as u32 * size + h.x as u32) as usize, t as u32, h.bary);
+                }
+            });
+        }
+    };
+    let mut count = vec![0u8; n];
+    deep(Box::new(|i, _, _| count[i] = count[i].saturating_add(1)));
+    if !count.iter().any(|&c| c > 1) {
+        return Vec::new();
+    }
+    let picked = |i: usize| primary.binary_search_by_key(&(i as u32), |t| t.index).ok().map(|k| primary[k].tri);
+    let mut out = Vec::new();
+    deep(Box::new(|i, tri, bary| {
+        if count[i] > 1 && picked(i) != Some(tri) {
+            let sp = mesh.interpolate(tri as usize, bary[1], bary[2]);
+            out.push(Texel { index: i as u32, tri, position: sp.position, normal: sp.normal, tangent: sp.tangent, geometric_normal: sp.geometric_normal });
+        }
+    }));
+    out
+}
+
 /// Deterministic per-texel random number in [0, 1).
 #[inline]
 pub fn hash01(a: u32, b: u32) -> f32 {
