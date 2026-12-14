@@ -727,6 +727,8 @@ Files: {}", ex.dir().display()));
                     let effects = l.content_effects.len() + l.mask.as_ref().map_or(0, |m| m.effects.len());
                     let kind = format!("{:?}", l.kind());
                     let detail = if effects == 0 { kind } else { format!("{kind}  ·  {effects} fx") };
+                    // Issue #791: an alpha-locked layer says so on its row.
+                    let detail = if matches!(&l.content, LayerContent::Paint(p) if p.alpha_lock) { format!("{detail}  ·  {}", tr("Alpha locked")) } else { detail };
                     // Painter's instance icon: what the link looks like.
                     let detail = match l.instance_of.and_then(|_| state.session.instance_state(l.id)) {
                         Some(link) => format!("{}  ·  {detail}", instance_label(link)),
@@ -951,6 +953,15 @@ Files: {}", ex.dir().display()));
                     if plain_paint && ui.button(tr("Clear layer content")).on_hover_text(tr("Removes everything painted on this layer; its mask, effects, blending and opacity stay")).clicked() {
                         cmds.push(Command::ClearLayerContent(l.id));
                         ui.close();
+                    }
+                    // Issue #791: strokes only recolour what each channel already covers.
+                    if plain_paint && let LayerContent::Paint(p) = &l.content {
+                        let mut locked = p.alpha_lock;
+                        if ui.checkbox(&mut locked, tr("Lock alpha")).on_hover_text(tr("Painting only recolours what this layer already covers, channel by channel (Base Color by its Base Color, Roughness by its Roughness). Erasing does nothing while it is on")).changed() {
+                            let paint_targets: Vec<_> = targets.iter().copied().filter(|id| ts.find(*id).is_some_and(|t| matches!(t.content, LayerContent::Paint(_)))).collect();
+                            cmds.push(Command::SetAlphaLock { layers: paint_targets, locked });
+                            ui.close();
+                        }
                     }
                 }
                 ui.separator();

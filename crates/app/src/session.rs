@@ -2643,6 +2643,18 @@ impl Session {
                 }
                 if changed { self.commit("Layer Color", None); }
             }
+            Command::SetAlphaLock { layers, locked } => {
+                let set = self.common_set(&layers)?;
+                let ts = self.doc.texture_set_mut(set).ok_or(CommandError::TextureSetNotFound)?;
+                let mut changed = false;
+                for id in layers {
+                    if let LayerContent::Paint(p) = &mut ts.find_mut(id).ok_or(CommandError::LayerNotFound)?.content {
+                        changed |= p.alpha_lock != locked;
+                        p.alpha_lock = locked;
+                    }
+                }
+                if changed { self.commit(if locked { "Lock Alpha" } else { "Unlock Alpha" }, None); }
+            }
             Command::PasteLayerContent { layer, clip } => {
                 let [source] = clip.layers.as_slice() else {
                     return Err(CommandError::Invalid("Copy the content of one layer first".into()));

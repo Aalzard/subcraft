@@ -1171,7 +1171,8 @@ impl Stroke {
                             if a > 1e-6 {
                                 for j in 0..n { px[j] = (px[j] * a0 + (c[j] - px[j] * a0) * s) / a; }
                             }
-                            px[n] = a;
+                            // Alpha lock: the smudged colour, the coverage the texel had.
+                            px[n] = if img.alpha_lock { a0 } else { a };
                             if img.key.channel() == Some(subcraft_core::ChannelKind::Normal) && a > 1e-6 {
                                 let unit = subcraft_core::normal::encode(subcraft_core::normal::decode([px[0], px[1], px[2]]));
                                 px[..3].copy_from_slice(&unit);
@@ -1271,9 +1272,10 @@ impl Stroke {
                         let src = p - offset;
                         let v = crate::push::sample(&img.snapshot, src.x, src.y, n, img.has_alpha);
                         let px = &mut buf[i * comps..(i + 1) * comps];
-                        px[..n].copy_from_slice(&v[..n]);
+                        // Alpha lock: values move only where there is colour to move, coverage stays.
+                        if !(img.alpha_lock && img.has_alpha && v[n] <= 0.0) { px[..n].copy_from_slice(&v[..n]); }
                         if img.has_alpha {
-                            px[n] = v[n];
+                            if !img.alpha_lock { px[n] = v[n]; }
                             if img.key.channel() == Some(subcraft_core::ChannelKind::Normal) && v[n] > 1e-6 {
                                 let unit = subcraft_core::normal::encode(subcraft_core::normal::decode([px[0], px[1], px[2]]));
                                 px[..3].copy_from_slice(&unit);

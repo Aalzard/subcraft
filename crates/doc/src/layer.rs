@@ -39,6 +39,9 @@ pub struct PaintContent {
     pub path: Option<crate::pen::PenPath>,
     /// Editable text decal; channel rasters are its derived cache (exclusive with `path`).
     pub text: Option<crate::text::TextDecal>,
+    /// Alpha lock (issue #791): strokes only recolor what each channel already covers. Each
+    /// channel keeps its own coverage (Base Color by Base Color, Roughness by Roughness).
+    pub alpha_lock: bool,
 }
 
 impl PaintContent {
