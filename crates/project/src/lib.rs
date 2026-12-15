@@ -171,6 +171,7 @@ impl Writer {
                     align: t.style.align, direction: t.style.direction, center: t.center.to_array(), size: t.size, rotation: t.rotation, opacity: t.opacity,
                     values: t.values.iter().map(|(&channel, value)| PenChannelV4 { channel, value: value.0 }).collect(),
                 }),
+                alpha_lock: p.alpha_lock,
             },
             LayerContent::Fill(f) => ContentV1::Fill { projection: f.projection, channels: fill_channels(f) },
             LayerContent::Group(g) => ContentV1::Folder { expanded: g.expanded, children: g.children.iter().map(|c| self.layer(c)).collect() },
@@ -677,8 +678,8 @@ impl<R: Read + Seek> Loader<'_, R> {
             }
         };
         let content = match &l.content {
-            ContentV1::Paint { channels, path, text } => {
-                let mut p = PaintContent::default();
+            ContentV1::Paint { channels, path, text, alpha_lock } => {
+                let mut p = PaintContent { alpha_lock: *alpha_lock, ..PaintContent::default() };
                 if let Some(t) = text {
                     if path.is_some() { return Err(ProjectError::Invalid("a layer cannot be both a pen path and text".into())); }
                     let decal = subcraft_doc::TextDecal {

@@ -111,6 +111,26 @@ fn old_part_masks_default_to_connected_and_new_domains_have_stable_names() {
 }
 
 #[test]
+fn alpha_lock_roundtrips_and_unlocked_layers_write_no_field() {
+    let mut ts = TextureSet::new("Body", 0, 128);
+    let mut locked = Layer::new_paint("Locked", &ts);
+    let LayerContent::Paint(p) = &mut locked.content else { panic!() };
+    p.alpha_lock = true;
+    ts.insert_above(None, locked);
+    ts.insert_above(None, Layer::new_paint("Plain", &ts));
+    let doc = Document { texture_sets: vec![ts] };
+    let bytes = write_project(Cursor::new(Vec::new()), &primitives::cube(2.), &doc, &ResourceStore::default(), &MeshMapSet::new()).unwrap().into_inner();
+    let back = read_project(Cursor::new(bytes)).unwrap().document;
+    assert_eq!(back, doc);
+    let locks: Vec<_> = back.texture_sets[0].layers.iter().map(|l| matches!(&l.content, LayerContent::Paint(p) if p.alpha_lock)).collect();
+    assert_eq!(locks, [true, false]);
+    let json = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"Old","visible":true,"blend":[],"content":{"type":"paint","channels":[]}}"#;
+    let old: LayerV1 = serde_json::from_str(json).unwrap();
+    assert!(matches!(old.content, ContentV1::Paint { alpha_lock: false, .. }));
+    assert!(!serde_json::to_string(&old).unwrap().contains("alpha_lock"));
+}
+
+#[test]
 fn layer_colour_tags_roundtrip_and_untagged_layers_write_no_field() {
     let mut ts = TextureSet::new("Body", 0, 128);
     let mut tagged = Layer::new_fill("Tagged", &ts);

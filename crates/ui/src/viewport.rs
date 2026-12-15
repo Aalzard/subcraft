@@ -166,7 +166,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                             state.camera.set_angles_around(pivot, crate::nav::snap_angle(free.0, step), crate::nav::snap_angle(free.1, step));
                         }
                         NavMode::Pan => state.camera.pan(d.x * pixel_scale.x, d.y * pixel_scale.y, size[1] as f32),
-                        NavMode::Zoom => state.camera.zoom(speed.drag_zoom(d.y)),
+                        NavMode::Zoom => state.camera.zoom(speed.drag_zoom(d)),
                         NavMode::Light => {
                             // Sideways turns the key light around the model, up and down tilts it
                             // (down to below the horizon: light from underneath).

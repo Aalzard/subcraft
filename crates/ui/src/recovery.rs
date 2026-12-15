@@ -523,6 +523,15 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
             reset(ui, &l, &r, &mut speed.zoom, &ds.zoom);
             pref_check(ui, &mut speed.zoom_invert, ds.zoom_invert, tr("Inverse direction"));
             ui.end_row();
+            let l = label(ui, tr("Zoom axis"));
+            let r = egui::ComboBox::from_id_salt("zoom_axis").selected_text(tr(speed.zoom_axis.label())).show_ui(ui, |ui| {
+                for axis in crate::nav::ZoomAxis::ALL {
+                    ui.selectable_value(&mut speed.zoom_axis, axis, tr(axis.label()));
+                }
+            }).response.on_hover_text(tr("Which way a zoom drag (Alt+RMB) moves the camera: Vertical, down zooms out; Horizontal, right zooms in."));
+            reset(ui, &l, &r, &mut speed.zoom_axis, &ds.zoom_axis);
+            ui.label("");
+            ui.end_row();
             let l = label(ui, tr("Wheel speed"));
             let r = ui.add(egui::Slider::new(&mut speed.wheel, crate::nav::CAMERA_SPEED_RANGE).logarithmic(true));
             reset(ui, &l, &r, &mut speed.wheel, &ds.wheel);

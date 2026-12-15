@@ -161,7 +161,7 @@ fn normal_replace_and_detail_are_unit_length_at_partial_opacity_without_intra_st
             value_comps: 3,
             has_alpha: true,
             texture: None,
-            normal_blend: blend, stamp: None, blend: subcraft_doc::BlendMode::Normal,
+            normal_blend: blend, stamp: None, blend: subcraft_doc::BlendMode::Normal, alpha_lock: false,
         };
         let out = img.compute_tile(0, &vec![1.0; TILE_TEXELS], 0.4, StrokeMode::Paint, None);
         let dest = if blend == NormalPaintBlend::Replace {
@@ -201,7 +201,7 @@ fn missing_images_are_transparent_and_eraser_ignores_image_alpha() {
         value_comps: 1,
         has_alpha: true,
         texture: Some(ResourceId::new()),
-        normal_blend: NormalPaintBlend::Replace, stamp: None, blend: subcraft_doc::BlendMode::Normal,
+        normal_blend: NormalPaintBlend::Replace, stamp: None, blend: subcraft_doc::BlendMode::Normal, alpha_lock: false,
     };
     let cov = vec![1.0; TILE_TEXELS];
     let missing = vec![[0.0; 4]; TILE_TEXELS];
@@ -265,4 +265,26 @@ fn non_tiling_image_outside_uv_domain_does_not_paint() {
             .sum();
         assert_eq!(mass > 0.0, tiling);
     }
+}
+
+#[test]
+fn alpha_lock_recolors_only_covered_texels_and_never_changes_coverage() {
+    // Issue #791: a half-covered roughness texel takes the brush value but keeps its alpha; a
+    // transparent texel stays transparent; erasing does nothing.
+    use subcraft_paint::target::{ImageKey, TargetImage};
+    let mut snapshot = subcraft_image::TiledImage::new(64, 64, 2, [0.0, 0.0, 0.0, 0.0]);
+    snapshot.set(0, 0, [0.2, 0.5, 0.0, 0.0]);
+    let img = TargetImage {
+        key: ImageKey::Channel(K::Roughness), snapshot, value: [1.0; 3], value_comps: 1, has_alpha: true, texture: None,
+        normal_blend: NormalPaintBlend::Replace, stamp: None, blend: subcraft_doc::BlendMode::Normal, alpha_lock: true,
+    };
+    let cov = vec![1.0; TILE_TEXELS];
+    let out = img.compute_tile(0, &cov, 0.5, StrokeMode::Paint, None);
+    assert!((out[0] - 0.6).abs() < 1e-3 && out[1] == 0.5, "value halfway to the brush, alpha kept: {:?}", &out[..2]);
+    assert_eq!(&out[2..4], &[0.0, 0.0], "a transparent texel stays empty");
+    let erased = img.compute_tile(0, &cov, 1.0, StrokeMode::Erase, None);
+    assert!((erased[0] - 0.2).abs() < 1e-3 && erased[1] == 0.5, "erasing does nothing: {:?}", &erased[..2]);
+    let unlocked = TargetImage { alpha_lock: false, ..img };
+    let out = unlocked.compute_tile(0, &cov, 0.5, StrokeMode::Paint, None);
+    assert!(out[1] > 0.5 && out[3] > 0.0, "without the lock painting adds coverage");
 }

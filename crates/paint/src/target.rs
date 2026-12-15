@@ -92,6 +92,8 @@ pub struct TargetImage {
     /// mode; strokes paint Normal). Uses the layer blending math (W3C: a transparent texel
     /// takes the value unblended).
     pub blend: subcraft_doc::BlendMode,
+    /// The layer's alpha lock: strokes keep this image's coverage and only change its values.
+    pub alpha_lock: bool,
 }
 
 /// Why a stroke on `layer` with `target` would be refused by [`begin_targets`], checked without
@@ -140,6 +142,7 @@ pub fn begin_targets(ts: &TextureSet, layer: LayerId, target: PaintTarget, mater
                 normal_blend: NormalPaintBlend::Replace,
                 stamp: None,
                 blend: subcraft_doc::BlendMode::Normal,
+                alpha_lock: false,
             }])
         }
         PaintTarget::MaskEffect(id) => {
@@ -158,6 +161,7 @@ pub fn begin_targets(ts: &TextureSet, layer: LayerId, target: PaintTarget, mater
                 normal_blend: NormalPaintBlend::Replace,
                 stamp: None,
                 blend: subcraft_doc::BlendMode::Normal,
+                alpha_lock: false,
             }])
         }
         PaintTarget::Content => {
@@ -165,12 +169,12 @@ pub fn begin_targets(ts: &TextureSet, layer: LayerId, target: PaintTarget, mater
             if paint.path.is_some() { return Err(PaintError::EditablePath); }
             // The next text edit re-renders the layer's channels, which would discard the paint.
             if paint.text.is_some() { return Err(PaintError::EditableText); }
-            channel_targets(ts, &paint.channels, material, ImageKey::Channel)
+            channel_targets(ts, &paint.channels, material, ImageKey::Channel, paint.alpha_lock)
         }
         PaintTarget::ContentEffect(id) => {
             let effect = l.content_effects.iter().find(|e| e.id == id).ok_or(PaintError::NotAPaintEffect)?;
             let ContentEffectKind::Paint { channels } = &effect.kind else { return Err(PaintError::NotAPaintEffect) };
-            channel_targets(ts, channels, material, |k| ImageKey::EffectChannel(id, k))
+            channel_targets(ts, channels, material, |k| ImageKey::EffectChannel(id, k), false)
         }
     }
 }
@@ -181,6 +185,7 @@ fn channel_targets(
     channels: &BTreeMap<ChannelKind, TiledImage>,
     material: &BrushMaterial,
     key: impl Fn(ChannelKind) -> ImageKey,
+    alpha_lock: bool,
 ) -> Result<Vec<TargetImage>, PaintError> {
     let res = ts.resolution;
     let mut out = Vec::new();
@@ -192,7 +197,7 @@ fn channel_targets(
         let n = kind.components();
         let value = if n == 1 { [ch.value.0[0]; 3] } else { ch.value.0 };
         out.push(TargetImage { key: key(kind), snapshot, value, value_comps: n, has_alpha: true,
-            texture: material.textures.get(&kind).copied(), normal_blend: material.normal_blend, stamp: None, blend: material.blend_of(kind) });
+            texture: material.textures.get(&kind).copied(), normal_blend: material.normal_blend, stamp: None, blend: material.blend_of(kind), alpha_lock });
     }
     if out.is_empty() {
         return Err(PaintError::NothingToPaint);
@@ -207,6 +212,9 @@ impl TargetImage {
     ///   of premultiplied color toward the brush value; alpha → `a + k(1 − a)`;
     /// * erase: alpha → `a(1 − k)`, value kept;
     /// * mask base (no alpha): `lerp(v, brush, k)`; erasing lerps back toward the mask fill.
+    ///
+    /// With the alpha lock on, alpha never changes: paint moves the value toward the brush value
+    /// by `k` where the texel is covered, and erasing does nothing.
     pub fn compute_tile(&self, tile: usize, cov: &[f32], opacity: f32, mode: StrokeMode, source: Option<&[[f32; 4]]>) -> Vec<f32> {
         let comps = self.snapshot.comps();
         let mut buf = vec![0.0f32; TILE_TEXELS * comps];
@@ -224,7 +232,8 @@ impl TargetImage {
             match (self.has_alpha, mode) {
                 (true, StrokeMode::Paint | StrokeMode::Clone) => {
                     let a0 = px[n];
-                    let a = a0 + k * (1.0 - a0);
+                    if self.alpha_lock && a0 <= 0.0 { continue; }
+                    let a = if self.alpha_lock { a0 } else { a0 + k * (1.0 - a0) };
                     let mut value = [src[0], src[1], src[2]];
                     let is_normal = self.key.channel() == Some(ChannelKind::Normal);
                     // Only a stamp stroke supplies a per-texel slope; a polygon fill with a stamp
@@ -245,7 +254,7 @@ impl TargetImage {
                         for j in 0..3 { value[j] += a0 * (blended[j] - value[j]); }
                     }
                     for i in 0..n {
-                        px[i] = (px[i] * a0 * (1.0 - k) + value[i] * k) / a;
+                        px[i] = if self.alpha_lock { px[i] + (value[i] - px[i]) * k } else { (px[i] * a0 * (1.0 - k) + value[i] * k) / a };
                     }
                     if is_normal {
                         let unit = normal::encode(normal::decode([px[0], px[1], px[2]]));
@@ -253,7 +262,7 @@ impl TargetImage {
                     }
                     px[n] = a;
                 }
-                (true, StrokeMode::Erase | StrokeMode::Smudge) => px[n] *= 1.0 - k,
+                (true, StrokeMode::Erase | StrokeMode::Smudge) => if !self.alpha_lock { px[n] *= 1.0 - k },
                 (false, mode) => {
                     // A mask has no alpha: painting moves it to the brush's mask value, erasing to
                     // black (hidden), as painters expect; smudge settles back to the background.

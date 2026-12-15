@@ -322,6 +322,9 @@ pub enum ContentV1 {
         /// Schema 16.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<TextLayerV16>,
+        /// Alpha lock (absent = off). Older readers ignore it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alpha_lock: bool,
     },
     Fill { projection: Projection, channels: Vec<FillChannelV1> },
     Folder { expanded: bool, children: Vec<LayerV1> },

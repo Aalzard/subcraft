@@ -201,6 +201,9 @@ pub enum Command {
     PasteBlending { layers: Vec<LayerId>, blend: std::collections::BTreeMap<ChannelKind, subcraft_doc::ChannelBlend> },
     /// Colour tag of these layers (`None` clears it). One undo step.
     SetLayerColor { layers: Vec<LayerId>, color: Option<subcraft_doc::LayerColor> },
+    /// Alpha lock of these paint layers (issue #791): strokes only recolor what each channel
+    /// already covers. Other layers are skipped. One undo step.
+    SetAlphaLock { layers: Vec<LayerId>, locked: bool },
     /// Procedural material (ADR-0047): set one exposed parameter of `layer` and write every
     /// property bound to it. Coalesces like opacity while a slider is dragged.
     SetMaterialParam { layer: LayerId, param: String, value: subcraft_doc::ParamValue },
