@@ -409,6 +409,55 @@ impl PenEditor {
         self.set_selected(None); self.release(session)
     }
 
+    /// Delete point `id` of the path on screen (Alt+click on it), as one undo step.
+    pub fn delete_point(&mut self, session: &Session, id: AnchorId) -> Result<(), CommandError> {
+        if !self.preview(session).is_some_and(|p| p.anchors.iter().any(|a| a.id == id)) { return Ok(()); }
+        self.select_points(session, &[id], false);
+        self.delete_anchor(session)
+    }
+
+    /// Mirror the path on screen across the symmetry plane of `axis` (0 = X, 1 = Y, 2 = Z) on the
+    /// model (issue #796): every point and tangent handle moves to its mirror image on the
+    /// surface, found in 3D, so it works whatever the UV layout (rotated or separate islands).
+    /// The plane is the brush symmetry plane (the model's centre unless moved). One undo step.
+    pub fn mirror_path(&mut self, session: &Session, axis: usize) -> Result<(), CommandError> {
+        let mut path = self.preview(session).ok_or_else(|| error("select a pen path"))?.clone();
+        if path.anchors.is_empty() || axis > 2 { return Ok(()); }
+        let scene = session.scene();
+        let (mesh, bvh) = (&scene.mesh, &scene.bvh);
+        let slot = session.selected_texture_set().material_slot;
+        let plane = session.brush.options.mirror_plane(axis, mesh.bounds.center());
+        let reach = mesh.bounds.diagonal() * 0.05;
+        let mirror_uv = |uv: Vec2| -> Option<Vec2> {
+            let p = session.pen_uv_position(uv)?;
+            let own = bvh.closest_point(p, reach, |t| mesh.tri_material[t as usize] == slot)?;
+            let mut normal = mesh.interpolate(own.tri as usize, own.u, own.v).normal;
+            normal[axis] = -normal[axis];
+            let mut q = p;
+            q[axis] = 2.0 * plane - q[axis];
+            // The surface facing the mirrored way: not the back of a thin part near the image.
+            let hit = bvh.closest_point(q, reach, |t| mesh.tri_material[t as usize] == slot && mesh.geometric_normal(t as usize).dot(normal) > 0.0)?;
+            let (_, tile) = subcraft_mesh::uv_raster::wrap_to_tile(mesh.tri_uvs(hit.tri as usize));
+            Some(mesh.interpolate(hit.tri as usize, hit.u, hit.v).uv - Vec2::new(tile[0] as f32, tile[1] as f32))
+        };
+        // A handle by a point along it that is on the model (the handle's tip may be off it).
+        let mirror_handle = |anchor: Vec2, mirrored: Vec2, handle: Vec2| -> Vec2 {
+            if handle.length_squared() < 1e-12 { return Vec2::ZERO; }
+            [1.0f32, 0.5, 0.25, 0.1].iter().find_map(|&s| mirror_uv(anchor + handle * s).map(|m| (m - mirrored) / s)).unwrap_or(Vec2::ZERO)
+        };
+        let mut missed = 0;
+        for a in &mut path.anchors {
+            let Some(m) = mirror_uv(a.position) else { missed += 1; continue; };
+            let (incoming, outgoing) = (mirror_handle(a.position, m, a.incoming), mirror_handle(a.position, m, a.outgoing));
+            a.position = m; a.incoming = incoming; a.outgoing = outgoing;
+        }
+        if missed == path.anchors.len() { return Err(error("no point of this path has a mirror image on the model")); }
+        self.set_path(session, path)?; self.gesture.as_mut().unwrap().label = "Mirror pen path";
+        self.release(session)?;
+        if missed > 0 { return Err(error(&format!("{missed} point(s) have no mirror image on the model and stayed where they were"))); }
+        Ok(())
+    }
+
     /// Insert a point on segment `segment` at curve parameter `t` (a click on the curve), keeping
     /// the curve's shape; the new point is selected.
     pub fn insert_point(&mut self, session: &Session, segment: usize, t: f32) -> Result<(), CommandError> {

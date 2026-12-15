@@ -439,3 +439,45 @@ fn needle_holes_are_a_companion_path_in_the_gaps_of_the_stitches() {
     s.execute(Command::Undo).unwrap();
     assert!(s.selected_texture_set().layers.iter().all(|l| l.name != "Stitch: Seam Holes"));
 }
+
+#[test]
+fn delete_point_removes_that_point_as_one_undo_step() {
+    // Issue #797: Alt+click on a point deletes it, whatever point was selected.
+    let mut s = session(); let mut editor = PenEditor::default();
+    for x in [0.2, 0.4, 0.6] { point(&mut editor, &mut s, Vec2::new(x, 0.5)); }
+    let ids: Vec<_> = pen(&s).anchors.iter().map(|a| a.id).collect();
+    let count = s.history().entries().len();
+    editor.delete_point(&s, ids[1]).unwrap(); finish(&mut editor, &mut s);
+    assert_eq!(pen(&s).anchors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ids[0], ids[2]]);
+    assert_eq!(s.history().entries().len(), count + 1);
+    // A point of no path on screen does nothing.
+    editor.delete_point(&s, ids[1]).unwrap();
+    assert!(!editor.is_pending());
+    s.execute(Command::Undo).unwrap(); assert_eq!(pen(&s).anchors.len(), 3);
+}
+
+#[test]
+fn mirror_path_moves_every_point_to_its_mirror_image_on_the_model() {
+    // Issue #796: the cube's faces are separate UV islands, so a UV-space mirror could not do it.
+    let mut s = session(); let mut editor = PenEditor::default();
+    let mut placed = Vec::new();
+    // Three points on the -Z face, well right of the X mirror plane.
+    let candidates: Vec<(Vec2, Vec3)> = (0..40).flat_map(|j| (0..40).map(move |i| Vec2::new((i as f32 + 0.5) / 40.0, (j as f32 + 0.5) / 40.0)))
+        .filter_map(|uv| s.pen_uv_position(uv).map(|p| (uv, p))).filter(|(_, p)| p.z < -0.99 && p.x > 0.3 && p.y.abs() < 0.7).collect();
+    for k in [0, candidates.len() / 2, candidates.len() - 1] {
+        let (uv, p) = candidates[k];
+        point(&mut editor, &mut s, uv); placed.push(p);
+    }
+    assert!(placed.len() >= 2, "need points away from the X plane: {placed:?}");
+    let count = s.history().entries().len();
+    editor.mirror_path(&s, 0).unwrap(); finish(&mut editor, &mut s);
+    assert_eq!(s.history().entries().len(), count + 1, "one undo step");
+    for (a, p) in pen(&s).anchors.iter().zip(&placed) {
+        let q = s.pen_uv_position(a.position).expect("mirrored point on the model");
+        let expected = Vec3::new(-p.x, p.y, p.z);
+        assert!(q.distance(expected) < 0.05, "{p} mirrored to {q}, expected {expected}");
+    }
+    // Twice is the original path again; undo restores it too.
+    s.execute(Command::Undo).unwrap();
+    for (a, p) in pen(&s).anchors.iter().zip(&placed) { assert!(s.pen_uv_position(a.position).unwrap().distance(*p) < 1e-3); }
+}

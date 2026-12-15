@@ -146,3 +146,40 @@ fn delete_is_left_alone_when_the_selected_point_is_not_in_the_selected_layer() {
     assert!(delete_left(&mut state), "Delete is left for the layer shortcut");
     assert_eq!(state.session.document(), &before);
 }
+
+#[test]
+fn alt_click_on_a_point_deletes_it_and_alt_drag_does_not() {
+    // Issue #797, in the 2D view: Alt+click deletes the point under the pointer (not the
+    // selected one); Alt+drag still pans and deletes nothing.
+    let (mut state, ctx) = setup();
+    for x in [0.2, 0.5, 0.8] { gesture(&mut state, &ctx, Vec2::new(x, 0.4), Vec2::new(x, 0.4)); }
+    let ids: Vec<_> = path(&state).anchors.iter().map(|a| a.id).collect();
+    let rect = image(&output(&mut state, &ctx));
+    let alt = Modifiers::ALT;
+    let p = at(rect, path(&state).anchors[1].position);
+    frame(&mut state, &ctx, vec![Event::PointerMoved(p), button(p, true)], alt, false);
+    frame(&mut state, &ctx, vec![button(p, false)], alt, false); finish(&mut state, &ctx);
+    assert_eq!(path(&state).anchors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![ids[0], ids[2]]);
+    let (start, end) = (at(rect, Vec2::new(0.2, 0.4)), at(rect, Vec2::new(0.3, 0.6)));
+    frame(&mut state, &ctx, vec![Event::PointerMoved(start), button(start, true)], alt, false);
+    frame(&mut state, &ctx, vec![Event::PointerMoved(end)], alt, false);
+    frame(&mut state, &ctx, vec![button(end, false)], alt, false); finish(&mut state, &ctx);
+    assert_eq!(path(&state).anchors.len(), 2, "Alt+drag deletes nothing");
+}
+
+#[test]
+fn alt_click_on_a_point_in_the_3d_view_deletes_it() {
+    let (mut state, ctx) = setup();
+    for _ in 0..3 { frame(&mut state, &ctx, vec![], Modifiers::NONE, true); }
+    let camera = state.camera.paint_camera([800, 600]);
+    let click = |state: &mut UiState, pos: Pos2, mods: Modifiers| {
+        frame(state, &ctx, vec![Event::PointerMoved(pos), button(pos, true)], mods, true);
+        frame(state, &ctx, vec![button(pos, false)], mods, true); finish(state, &ctx);
+    };
+    let screen = |p: glam::Vec3| { let s = camera.project(p).unwrap().truncate(); egui::pos2(s.x, s.y) };
+    for x in [-0.4, 0.2] { click(&mut state, screen(glam::Vec3::new(x, 0.2, 1.0)), Modifiers::NONE); }
+    assert_eq!(path(&state).anchors.len(), 2);
+    let first = path(&state).anchors[0].id;
+    click(&mut state, screen(glam::Vec3::new(0.2, 0.2, 1.0)), Modifiers::ALT);
+    assert_eq!(path(&state).anchors.iter().map(|a| a.id).collect::<Vec<_>>(), vec![first]);
+}
