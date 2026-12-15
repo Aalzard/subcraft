@@ -3,6 +3,20 @@
 What changed in SubCraft, newest first. Download the latest build from the
 [Releases page](https://github.com/Aalzard/subcraft/releases/latest).
 
+## 0.8.2 - 2026-12-15
+
+Same project schema as 0.8.0 and 0.8.1 (21). A layer with Lock alpha on opens in 0.8.1 with the lock off.
+
+### Added
+- Lock alpha on paint layers: right-click a paint layer > Lock alpha. Strokes only recolour what the layer already covers (issue #791).
+- Pen paths: Alt+click a point to delete it (issue #797), and Mirror path X / Y / Z mirrors a path across the model's symmetry plane (issue #796).
+- Settings > General > Camera > Zoom axis: zoom with a vertical (default) or horizontal drag (issue #795).
+- Middle mouse drag scrolls any panel or menu (issue #798).
+- Shelf: right-click a saved smart material or mask > Category to show it under Metal, Paint, etc., or under a new category tab of your own.
+
+### Fixed
+- Low-poly self bakes (no high poly): no edge wear on every smooth-shaded polygon edge, no random black AO spots where UV islands overlap, and no dark AO speckles or fake edge wear on faces with flipped winding.
+
 ## 0.8.1 - 2026-12-05
 
 Same project schema as 0.8.0 (21): 0.8.0 and 0.8.1 open each other's projects.
