@@ -1,6 +1,6 @@
 # SubCraft — implementation progress
 
-Last updated: 2026-12-05 (0.8.1 release: batch changelog and progress notes)
+Last updated: 2026-12-15 (0.8.2 release: batch changelog and progress notes)
 
 ## Decisions
 
@@ -6464,4 +6464,28 @@ entries in `Cargo.lock`). Project schema unchanged (21).
   Bench (2048², 40 layers, lowest paint layer): p90 per dab about 330 ms before, about 31 ms after.
 * Not checked on real hardware: the lean shader on an AMD iGPU (evidence is RADV compiler statistics) and
   Wintab / Ink pen buttons on a real Windows tablet.
+* Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
+
+## Release 0.8.2 (2026-12-15, branch `claude/project-thread-32v9ws`)
+
+Batch update, as for 0.8.1: this entry lists what merged after the v0.8.1 tag (#794 to #802) and how each part
+was checked, taken from the PR descriptions. The user-facing list is the 0.8.2 section of `CHANGELOG.md`; release
+notes are `docs/release-notes-0.8.2.md`. Version bumped to 0.8.2 (workspace `Cargo.toml` + the 20 workspace
+entries in `Cargo.lock`). Project schema unchanged (21); the new optional `alpha_lock` field is skipped when off
+and ignored by older readers.
+
+* Merged: #794 (shelf Category submenu, `UserLibrary::move_to`, user category folders as chips), #799 (smooth
+  shaded edges need 60 degrees to count as worn creases; AO keeps the least occluded copy of overlapped texels),
+  #800 (flipped faces: texel geometric normal and edge field face normals follow the shading normal), #801 (pen
+  path Alt+click delete, Mirror path X / Y / Z via the 3D mirror on the model, issues #796 #797), #802 (Zoom axis
+  preference, middle-drag panel scrolling, Lock alpha with `Command::SetAlphaLock`, issues #791 #795 #798).
+* Checks from the PRs: `moving_a_smart_material_sets_its_shelf_category`,
+  `a_saved_smart_material_can_be_filed_under_a_category_tab` and a real-app Xvfb run of the Category menu;
+  `smooth_shaded_low_poly_facets_are_not_worn_edges`, `stacked_uv_islands_keep_the_open_copy_in_ao` (0.009
+  before, 1.0 after), `ao_of_flipped_faces_follows_the_shading_normal` (0.55 before on a convex sphere), default
+  model edge wear and AO pixel-identical; `mirror_path_moves_every_point_to_its_mirror_image_on_the_model`
+  (within 0.05 of the exact 3D mirror), Alt+click gesture tests in the 2D and 3D views;
+  `app/tests/alpha_lock.rs` (coverage identical after strokes, undo), `alpha_lock_roundtrips_and_unlocked_layers_write_no_field`,
+  `panel_scroll::a_middle_drag_over_a_panel_scrolls_and_a_middle_click_is_handed_on`. Main CI green at 62ff126.
+* Not checked by hand: middle-drag scrolling and Zoom axis on a real mouse on Windows.
 * Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
