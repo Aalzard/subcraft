@@ -344,6 +344,7 @@ fn pen_info(wparam: usize) -> Option<PointerPenInfo> {
         if GetPointerType(id, &mut kind) == 0 || kind != PT_PEN {
             return None;
         }
+        super::note_pen_pointer(u64::from(id));
         let mut info: PointerPenInfo = std::mem::zeroed();
         (GetPointerPenInfo(id, &mut info) != 0).then_some(info)
     }

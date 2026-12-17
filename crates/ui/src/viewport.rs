@@ -92,6 +92,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     state.last_view_size = size;
     state.last_view_rect = rect;
     state.panel_scroll.add_view(rect, ui.layer_id());
+    state.touch.add_view(rect, ui.layer_id(), crate::touch::ViewKind::View3d);
     let now = ui.input(|i| i.time);
     // Alt+H follows the selected layer's geometry mask.
     state.session.sync_excluded_view();
@@ -180,6 +181,10 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                 None => { state.nav_drag = None; state.orbit_free = None; }
             }
         }
+    }
+    // ----- touchscreen: 1 finger orbits, 2 pan / pinch / twist, 3 pan (issue #805) -----------
+    if let Some(t) = state.touch.take(rect) {
+        touch_camera(state, t, rect, size, pixel_scale);
     }
     // ----- Painter clicks that are not navigation: Ctrl+MMB focus, Ctrl+Alt+RMB texture set -----
     let ctrl = mods.ctrl || mods.command;
@@ -457,7 +462,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     // ----- painting ----------------------------------------------------------------------------
     // `stroke_pressure` is this frame's contact force: a quick pen tap can touch down, press and
     // lift within one frame, and its dab must use the tap's force, not the reset after release.
-    let (stroke_pressure, carried) = pen_pressure(&ui.input(|i| i.events.clone()), state.pen_pressure);
+    let (stroke_pressure, carried) = ui.input(|i| pen_pressure(&i.events, state.pen_pressure));
     state.pen_pressure = carried;
     // The toolbar's pressure curve (a mouse reports 1, which every curve keeps).
     let stroke_pressure = state.recovery.prefs.viewport.pressure_curve.apply(stroke_pressure);
@@ -1291,6 +1296,36 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
 
 /// Rendering mode (path tracing) toggle in the 3D view's bottom-right corner (F10 and the View
 /// menu do the same); right-click for its settings, Pause while it is on.
+/// Finger gestures on the 3D view ([`crate::touch`]): a lone finger orbits like the orbit drag
+/// (about the point under it when orbiting around the cursor), two fingers pan, pinch to zoom and
+/// twist to turn, three fingers pan.
+fn touch_camera(state: &mut UiState, t: crate::touch::TouchMotion, rect: Rect, size: [u32; 2], pixel_scale: Vec2) {
+    let free = state.recovery.prefs.viewport.free_rotation;
+    if let Some(p) = t.began {
+        state.nav_drag = None;
+        state.orbit_free = None;
+        let at = Vec2::new((p.x - rect.min.x) * pixel_scale.x, (p.y - rect.min.y) * pixel_scale.y);
+        if state.recovery.prefs.orbit_around_cursor && let Some(hit) = state.session.pick(&state.camera.paint_camera(size), at) {
+            state.orbit_pivot = Some(hit.position);
+        }
+    }
+    let pivot = state.orbit_pivot.filter(|_| state.recovery.prefs.orbit_around_cursor).unwrap_or(state.camera.target);
+    if t.one != egui::Vec2::ZERO {
+        let turn = state.recovery.prefs.camera_speed.orbit(Vec2::new(t.one.x, t.one.y));
+        if free { state.camera.free_orbit_around(pivot, turn.x, turn.y) } else { state.camera.orbit_around(pivot, turn.x, turn.y) }
+    }
+    if t.multi != egui::Vec2::ZERO {
+        state.camera.pan(t.multi.x * pixel_scale.x, t.multi.y * pixel_scale.y, size[1] as f32);
+    }
+    // Fingers spreading apart bring the model closer.
+    if t.zoom.is_finite() && t.zoom > 0.0 && t.zoom != 1.0 {
+        state.camera.zoom(1.0 / t.zoom);
+    }
+    if t.twist != 0.0 {
+        state.camera.twist(pivot, t.twist, free);
+    }
+}
+
 fn rendering_toggle(state: &mut UiState, ui: &Ui, rect: Rect, bake_mode: bool) {
     if bake_mode {
         return;

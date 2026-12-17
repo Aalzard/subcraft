@@ -524,3 +524,12 @@ fn project_new_refuses_an_unsupported_resolution() {
     let info = ok(&mut server, "project_new", json!({ "model_path": "sample", "resolution": 512 }));
     assert!(info.to_string().contains("\"resolution\":512"), "{info}");
 }
+
+#[test]
+fn a_server_whose_parent_changed_is_an_orphan() {
+    use crate::lifecycle::orphaned;
+    assert!(orphaned(4242, 1), "re-parented to init");
+    assert!(orphaned(4242, 977), "re-parented to a subreaper");
+    assert!(!orphaned(4242, 4242), "parent still there");
+    assert!(!orphaned(1, 1), "started under init: nothing to watch");
+}

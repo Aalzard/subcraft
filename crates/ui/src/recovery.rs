@@ -86,6 +86,10 @@ pub struct Preferences {
     pub nav_scheme: crate::nav::NavScheme,
     /// Windows: which pen API gives the pressure (Windows Ink, Wintab, or Automatic).
     pub tablet_api: crate::tablet::TabletApi,
+    /// What a finger on a touchscreen does: move the camera (default) or act as a mouse.
+    pub touch_mode: crate::touch::TouchMode,
+    /// Touch-friendly controls: larger buttons, sliders, scroll bars and spacing.
+    pub touch_friendly: bool,
     /// Orbit around the point of the model under the cursor (as Painter does) instead of the
     /// centre of the view.
     pub orbit_around_cursor: bool,
@@ -189,6 +193,8 @@ impl Default for Preferences {
             only_selected_set_painting: false,
             nav_scheme: Default::default(),
             tablet_api: Default::default(),
+            touch_mode: Default::default(),
+            touch_friendly: false,
             orbit_around_cursor: true,
             camera_speed: Default::default(),
             materials_pack: String::new(),
@@ -506,6 +512,7 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
         if cfg!(windows) {
             tablet_api_row(ui, &mut rec.prefs, tablet_status.as_deref());
         }
+        touch_rows(ui, &mut rec.prefs);
         general_view_settings(ui, &mut rec.prefs);
         pref_check(ui, &mut rec.prefs.orbit_around_cursor, PREF_DEFAULTS.orbit_around_cursor, "Orbit around the point under the cursor")
             .on_hover_text("Starting an orbit over the model turns the view around that point of the surface, as Substance Painter does. Over the background the last point is kept. Off: the view always turns around its centre. F frames the model and forgets the point.");
@@ -661,6 +668,21 @@ fn tablet_api_row(ui: &mut egui::Ui, p: &mut Preferences, status: Option<&str>) 
     if let Some(status) = status {
         ui.label(RichText::new(status).small().color(TEXT_DIM()));
     }
+}
+
+/// Touch input (what fingers do) and Touch-friendly controls (issue #805).
+fn touch_rows(ui: &mut egui::Ui, p: &mut Preferences) {
+    ui.horizontal(|ui| {
+        let l = crate::reset_row::label(ui, tr("Touch input"));
+        let r = egui::ComboBox::from_id_salt("touch_mode").selected_text(tr(p.touch_mode.label())).show_ui(ui, |ui| {
+            for mode in crate::touch::TouchMode::ALL {
+                ui.selectable_value(&mut p.touch_mode, mode, tr(mode.label())).on_hover_text(tr(mode.tip()));
+            }
+        }).response.on_hover_text(tr(p.touch_mode.tip()));
+        crate::reset_row::reset(ui, &l, &r, &mut p.touch_mode, &PREF_DEFAULTS.touch_mode);
+    });
+    pref_check(ui, &mut p.touch_friendly, PREF_DEFAULTS.touch_friendly, tr("Touch-friendly controls"))
+        .on_hover_text(tr("Larger buttons, sliders, checkboxes and scroll bars with more space between them, easier to hit with a finger."));
 }
 
 fn general_view_settings(ui: &mut egui::Ui, p: &mut Preferences) {

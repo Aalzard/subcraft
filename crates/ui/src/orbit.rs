@@ -294,6 +294,23 @@ impl OrbitCamera {
         self.turn_about(pivot, before);
     }
 
+    /// A two-finger twist of `angle` radians (clockwise on screen) turns what is shown the same
+    /// way. With free rotation the camera rolls about its view axis; constrained, the horizon
+    /// stays level and the view turns about the world vertical through `pivot` instead.
+    pub fn twist(&mut self, pivot: Vec3, angle: f32, free: bool) {
+        if !free {
+            self.orbit_around(pivot, angle / 0.008, 0.0);
+            return;
+        }
+        let q = (self.orientation() * Quat::from_rotation_z(angle)).normalize();
+        let (yaw, x, roll) = q.to_euler(EulerRot::YXZ);
+        if yaw.is_finite() && x.is_finite() && roll.is_finite() {
+            self.yaw = yaw;
+            self.pitch = -x;
+            self.roll = roll;
+        }
+    }
+
     /// Set the view angles, turning about `pivot` (snapped orbit).
     pub fn set_angles_around(&mut self, pivot: Vec3, yaw: f32, pitch: f32) {
         let before = glam::Mat3::from_mat4(self.view()).transpose();
@@ -429,6 +446,26 @@ mod tests {
         assert!((cam.target - Vec3::new(0.5 * plain.scene_radius, 0.0, 0.0)).length() < 1e-6);
         assert_eq!(OrbitCamera::framing_with(&b, None), plain);
         assert!(CameraView::parse("1,2").is_none() && CameraView::parse("a,b,c").is_none());
+    }
+
+    #[test]
+    fn a_clockwise_twist_turns_the_picture_clockwise() {
+        let b = Aabb { min: Vec3::splat(-1.0), max: Vec3::splat(1.0) };
+        let size = [800, 600];
+        let mut cam = OrbitCamera::framing(&b);
+        let right = cam.target + glam::Mat3::from_mat4(cam.view()).transpose() * Vec3::X * 0.5;
+        let before = cam.paint_camera(size).project(right).unwrap();
+        let target = cam.target;
+        cam.twist(cam.target, 0.3, true);
+        let after = cam.paint_camera(size).project(right).unwrap();
+        // Screen y points down: a point right of the centre goes down when the picture turns clockwise.
+        assert!(after.y > before.y + 10.0, "{before} -> {after}");
+        assert!(cam.roll.abs() > 0.1 && (cam.target - target).length() < 1e-5, "it rolls about the target");
+        let mut level = OrbitCamera::framing(&b);
+        let yaw = level.yaw;
+        level.twist(level.target, 0.3, false);
+        assert_eq!(level.roll, 0.0, "constrained keeps the horizon level");
+        assert!((level.yaw - yaw).abs() > 0.1, "and turns about the vertical");
     }
 
     #[test]

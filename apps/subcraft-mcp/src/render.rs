@@ -26,6 +26,15 @@ impl Gpu {
         Ok(Self { adapter: format!("{} ({:?})", info.name, info.backend), device, queue, renderer, uploaded_env: None })
     }
 
+    /// Release the renderer's resources, wait for the queue to go idle, then the device.
+    pub fn shutdown(self) {
+        let Gpu { device, queue, renderer, .. } = self;
+        drop(renderer);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        drop(queue);
+        device.destroy();
+    }
+
     pub fn max_size(&self) -> u32 {
         self.device.limits().max_texture_dimension_2d
     }

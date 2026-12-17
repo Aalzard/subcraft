@@ -2599,6 +2599,9 @@ impl eframe::App for SubcraftApp {
             }
         }
         if let Some(p) = &mut self.view_profile { p.inject(&self.state, &mut raw_input.events); }
+        // Fingers on the 3D / 2D views become camera gestures before the pen fixer sees them.
+        self.state.touch.begin_frame();
+        self.state.touch.filter(&mut raw_input.events, self.state.recovery.prefs.touch_mode, &|pos| _ctx.layer_id_at(pos));
         let before = self.state.pen_input.synthesized;
         self.state.pen_input.fix(&mut raw_input.events);
         self.state.panel_scroll.begin_frame();
@@ -2625,6 +2628,7 @@ impl eframe::App for SubcraftApp {
         }
         self.state.note_tool();
         self.state.recovery.prefs.apply_ui_size(&ctx);
+        theme::follow_touch(&ctx, self.state.recovery.prefs.touch_friendly);
         // Settings > General > Theme applies on the next frame.
         theme::follow(&ctx, shown_theme(self.state.recovery.prefs.theme, self.launch_theme));
         theme::follow_accent(&ctx, self.state.recovery.prefs.accent_color);

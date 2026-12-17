@@ -49,21 +49,77 @@ pub mod progress {
         *TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = token;
     }
 
-    /// `progress` out of `total` (e.g. 0.42 of 1.0), with a short status message.
+    /// `progress` out of `total` (e.g. 0.42 of 1.0), with a short status message. A client that
+    /// is gone (stdout closed) ends the server here, in the middle of a long bake or export,
+    /// instead of leaving it running as an orphan until the call finishes.
     pub fn report(progress: f64, total: f64, message: &str) {
         let token = TOKEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(token) = token {
-            super::send(&json!({
+            let sent = super::send(&json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/progress",
                 "params": { "progressToken": token, "progress": progress, "total": total, "message": message },
             }));
+            if !sent {
+                super::lifecycle::exit("the client closed stdout");
+            }
         }
+    }
+}
+
+/// Ending the server process cleanly (issue #805): no orphan left behind when the client dies,
+/// and no exit that hangs on a graphics driver.
+pub mod lifecycle {
+    use std::time::Duration;
+
+    /// How long the orderly shutdown (dropping the project and the GPU device) may take before
+    /// the process ends anyway.
+    pub const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
+
+    /// End the process now: the client is gone, nobody can read a reply.
+    pub fn exit(why: &str) -> ! {
+        eprintln!("[subcraft-mcp] exiting: {why}");
+        std::process::exit(0)
+    }
+
+    /// Whether a process whose parent was `started_with` lost it: the parent id changes when the
+    /// parent dies (the child is re-parented to init or a subreaper).
+    pub fn orphaned(started_with: u32, now: u32) -> bool {
+        started_with > 1 && now != started_with
+    }
+
+    /// Unix: a background thread that ends the server once its parent process (the MCP client)
+    /// has died, even during a long tool call that is not reading stdin. A client killed with
+    /// SIGKILL never closes the pipes in a way the server notices while it is busy.
+    pub fn watch_parent() {
+        #[cfg(unix)]
+        {
+            let parent = std::os::unix::process::parent_id();
+            if parent <= 1 {
+                return;
+            }
+            let _ = std::thread::Builder::new().name("subcraft-mcp parent watch".into()).spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(500));
+                if orphaned(parent, std::os::unix::process::parent_id()) {
+                    exit("the client process ended");
+                }
+            });
+        }
+    }
+
+    /// After `grace` the process ends whatever the main thread is doing (a driver blocking in
+    /// device teardown, a background job that does not stop).
+    pub fn exit_after(grace: Duration) {
+        let _ = std::thread::Builder::new().name("subcraft-mcp shutdown".into()).spawn(move || {
+            std::thread::sleep(grace);
+            exit("shutdown took too long");
+        });
     }
 }
 
 /// The MCP server loop: JSON-RPC over stdin / stdout until stdin closes.
 pub fn run_stdio() {
+    lifecycle::watch_parent();
     let mut server = server::Server::new();
     let mut stdin = std::io::stdin().lock();
     let mut line = Vec::new();
@@ -78,6 +134,10 @@ pub fn run_stdio() {
                 break;
             }
     }
+    // stdin closed (the client is done) or stdout broke: stop the project's background work and
+    // release the GPU, within a deadline.
+    lifecycle::exit_after(lifecycle::SHUTDOWN_GRACE);
+    server.shutdown();
 }
 
 /// The reply to one line of stdin, `None` when it needs none. A line that is not UTF-8 used to

@@ -78,23 +78,78 @@ impl DepthMap {
     }
 
     /// True if surface point `p` with geometric normal `n` is not hidden behind other geometry.
-    /// Points outside the viewport are never visible. The bias grows with the surface slope
-    /// (one pixel's depth extent), and the 2×2 pixels around the projection are tested
-    /// leniently (farthest wins) to avoid self-occlusion at pixel-sized creases.
+    /// Points outside the viewport are never visible.
+    ///
+    /// Tangent-plane test (issue #805): the point's own surface plane is extended to the centres
+    /// of the 2×2 pixels around its projection, and the point is visible when the nearest surface
+    /// stored at one of those pixels is not in front of that plane there. A flat triangle's own
+    /// pixels match its plane exactly, so no slope-sized bias is needed: the old test allowed two
+    /// pixels' depth extent times the slope (centimetres on a character, far more at grazing
+    /// angles) and counted any background pixel among the four as "visible", so strokes bled
+    /// through thin shells, layered clothes and the edges of thin parts.
     pub fn visible(&self, camera: &Camera, p: Vec3, n: Vec3) -> bool {
         let Some(s) = camera.project(p) else { return false };
         if s.x < 0.0 || s.y < 0.0 || s.x >= self.width as f32 || s.y >= self.height as f32 {
             return false;
         }
         let (fx, fy) = ((s.x - 0.5).floor() as i64, (s.y - 0.5).floor() as i64);
-        let far = self.at(fx, fy).max(self.at(fx + 1, fy)).max(self.at(fx, fy + 1)).max(self.at(fx + 1, fy + 1));
-        if far.is_infinite() {
-            return true;
-        }
         let cos = n.dot(-camera.projection_dir(p)).abs().max(0.05);
         let tan = (1.0 - cos * cos).max(0.0).sqrt() / cos;
         let pixel = 1.0 / camera.pixels_per_unit(s.z);
-        s.z <= far + self.bias + 2.0 * pixel * tan
+        // Never extrapolate further than the old slope allowance (grazing planes are unstable).
+        let reach = 2.0 * pixel * tan;
+        // Rounding and the neighbouring triangles of a curved surface: a quarter pixel.
+        let tolerance = self.bias + 0.25 * pixel + 1e-5 * s.z;
+        let plane = TangentPlane::new(camera, p, n);
+        let mut covered = false;
+        for (x, y) in [(fx, fy), (fx + 1, fy), (fx, fy + 1), (fx + 1, fy + 1)] {
+            let stored = self.at(x, y);
+            if stored.is_infinite() {
+                continue; // background says nothing about this point
+            }
+            covered = true;
+            let centre = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+            let own = plane.depth_at(camera, centre).map_or(s.z, |d| s.z + (d - s.z).clamp(-reach, reach));
+            if own <= stored + tolerance {
+                return true;
+            }
+        }
+        // Nothing rasterized around it (a sub-pixel sliver): nothing hides it either.
+        !covered
+    }
+}
+
+/// A surface point's tangent plane in view space, for the depth the plane has under a pixel.
+struct TangentPlane {
+    normal: Vec3,
+    offset: f32,
+}
+
+impl TangentPlane {
+    fn new(camera: &Camera, p: Vec3, n: Vec3) -> Self {
+        let normal = camera.view.transform_vector3(n);
+        Self { normal, offset: normal.dot(camera.view.transform_point3(p)) }
+    }
+
+    /// View depth of the plane under screen position `screen` (`None` when the pixel's ray runs
+    /// along the plane).
+    fn depth_at(&self, camera: &Camera, screen: Vec2) -> Option<f32> {
+        let ndc = Vec2::new(2.0 * screen.x / camera.viewport[0] as f32 - 1.0, 1.0 - 2.0 * screen.y / camera.viewport[1] as f32);
+        let m = &camera.proj;
+        let (n, k) = (self.normal, self.offset);
+        if camera.is_orthographic() {
+            // x = (ndc - m03) / m00 at every depth; the ray runs along -Z.
+            if n.z.abs() < 1e-8 { return None; }
+            let x = (ndc.x - m.w_axis.x) / m.x_axis.x;
+            let y = (ndc.y - m.w_axis.y) / m.y_axis.y;
+            return Some((n.x * x + n.y * y - k) / n.z);
+        }
+        // Perspective: the ray through the pixel is t * d with d.z = -1, so t is the view depth.
+        let d = Vec3::new((ndc.x + m.z_axis.x) / m.x_axis.x, (ndc.y + m.z_axis.y) / m.y_axis.y, -1.0);
+        let denom = n.dot(d);
+        if denom.abs() < 1e-8 { return None; }
+        let t = k / denom;
+        (t > 0.0).then_some(t)
     }
 }
 
@@ -192,6 +247,71 @@ mod tests {
         assert!(map.depth[0].is_infinite());
         assert!(map.visible(&cam, Vec3::new(0.2, 0.1, 1.0), Vec3::Z));
         assert!(!map.visible(&cam, Vec3::new(0.2, 0.1, -1.0), -Vec3::Z), "back face hidden");
+    }
+
+    /// Two facing quads `gap` apart along Z, both facing +Z (a jacket over a shirt).
+    fn layers(gap: f32) -> Mesh {
+        use subcraft_mesh::mesh::{Corner, MeshBuilder};
+        let mut b = MeshBuilder::new("Layers");
+        let m = b.material("Layers");
+        for z in [0.0, -gap] {
+            let c = |x: f32, y: f32| Corner { position: Vec3::new(x, y, z), normal: Some(Vec3::Z), uv: Some(Vec2::new(x * 0.5 + 0.5, y * 0.5 + 0.5)) };
+            b.push_triangle(m, [c(-1.0, -1.0), c(1.0, -1.0), c(1.0, 1.0)]);
+            b.push_triangle(m, [c(-1.0, -1.0), c(1.0, 1.0), c(-1.0, 1.0)]);
+        }
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn a_layer_close_behind_another_is_hidden_from_every_angle() {
+        let mesh = layers(0.004);
+        for (eye, what) in [(Vec3::new(0.0, 0.0, 5.0), "head-on"), (Vec3::new(4.0, 0.0, 2.0), "at 63 degrees"), (Vec3::new(5.0, 0.0, 0.6), "grazing")] {
+            let cam = Camera::perspective(eye, Vec3::ZERO, Vec3::Y, 40.0, 0.1, 50.0, [512, 512]);
+            let map = DepthMap::render(&mesh, &cam);
+            let mut front = 0;
+            let mut back = 0;
+            let mut tested = 0;
+            for i in 0..21 {
+                for j in 0..21 {
+                    let (x, y) = (-0.8 + 0.08 * i as f32, -0.8 + 0.08 * j as f32);
+                    tested += 1;
+                    front += map.visible(&cam, Vec3::new(x, y, 0.0), Vec3::Z) as u32;
+                    back += map.visible(&cam, Vec3::new(x, y, -0.004), Vec3::Z) as u32;
+                }
+            }
+            assert_eq!(front, tested, "{what}: the outer layer is visible everywhere");
+            assert_eq!(back, 0, "{what}: the inner layer 0.004 behind never shows through");
+        }
+    }
+
+    #[test]
+    fn a_smooth_sphere_sees_all_of_its_front() {
+        let mesh = primitives::uv_sphere(1.0, 48, 24);
+        let cam = Camera::perspective(Vec3::new(0.0, 0.3, 4.0), Vec3::ZERO, Vec3::Y, 40.0, 0.1, 50.0, [400, 400]);
+        let map = DepthMap::render(&mesh, &cam);
+        let (mut visible, mut facing, mut hidden_back) = (0, 0, 0);
+        for t in 0..mesh.triangle_count() {
+            let p = mesh.tri_positions(t);
+            let n = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+            // Points across the whole triangle, edges included (creases between triangles).
+            for (a, b) in [(0.33, 0.33), (0.05, 0.05), (0.9, 0.05), (0.05, 0.9), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)] {
+                let q = p[0] + (p[1] - p[0]) * a + (p[2] - p[0]) * b;
+                let facing_cam = n.dot(-cam.projection_dir(q)) > 0.0;
+                let v = map.visible(&cam, q, n);
+                if facing_cam { facing += 1; visible += v as u32; } else if !v { hidden_back += 1; }
+            }
+        }
+        assert!(visible as f32 >= facing as f32 * 0.995, "front of a convex mesh is visible: {visible} of {facing}");
+        assert!(hidden_back > 0);
+    }
+
+    #[test]
+    fn orthographic_planes_match_the_rasterized_depth() {
+        let mesh = layers(0.004);
+        let cam = Camera::orthographic(Vec3::new(3.0, 1.0, 4.0), Vec3::ZERO, Vec3::Y, 1.0, 0.1, 50.0, [512, 512]);
+        let map = DepthMap::render(&mesh, &cam);
+        assert!(map.visible(&cam, Vec3::new(0.3, -0.2, 0.0), Vec3::Z));
+        assert!(!map.visible(&cam, Vec3::new(0.3, -0.2, -0.004), Vec3::Z));
     }
 
     #[test]
