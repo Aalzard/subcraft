@@ -448,6 +448,8 @@ pub struct UiState {
     pub uploaded_channels: Vec<(subcraft_core::TextureSetId, Vec<ChannelKind>)>,
     /// Channel shown alone that the shader does not otherwise read, as last uploaded.
     pub uploaded_solo: Option<ChannelKind>,
+    /// A texture set's UV padding is still being built: poll until it is in (see `sync_gpu`).
+    pub padding_pending: bool,
     /// Base Color tinted red where the quick mask protects the surface, while it is edited.
     pub quick_mask_tint: subcraft_app::quick_mask_tint::TintCache,
     /// While a material is dragged with Ctrl over the 3D view: the part it would land on, the
@@ -706,6 +708,7 @@ impl UiState {
             uploaded_maps: HashMap::new(),
             uploaded_channels: Vec::new(),
             uploaded_solo: None,
+            padding_pending: false,
             quick_mask_tint: Default::default(),
             drop_outline: None,
             image_thumbs: HashMap::new(),
@@ -1096,7 +1099,15 @@ impl UiState {
         // GPU, still shading the model, until an unrelated full upload. A full upload starts from
         // empty materials, so it drops it.
         let maps_removed = mesh_maps_removed(&self.uploaded_maps, &self.session);
-        let full = self.gpu_dirty || view_changed || channels_changed || external_composite || maps_removed;
+        // UV padding (a new mesh or resolution builds a new one): every texture uploads again.
+        let mut padding_changed = false;
+        self.padding_pending = false;
+        for ts in &self.session.document().texture_sets {
+            let padding = self.session.display_padding(ts.id);
+            self.padding_pending |= padding.is_none();
+            padding_changed |= renderer.set_display_padding(ts.material_slot, padding);
+        }
+        let full = self.gpu_dirty || view_changed || channels_changed || external_composite || maps_removed || padding_changed;
         if full {
             renderer.set_mesh(&rs.device, &self.session.viewport_scene().mesh);
             self.uploaded_view_revision = self.session.view_revision();

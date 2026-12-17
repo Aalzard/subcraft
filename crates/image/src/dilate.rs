@@ -5,6 +5,13 @@
 /// parallel); `u32::MAX` everywhere when nothing is covered. Use it to pad several images that share
 /// one coverage with [`apply_nearest`].
 pub fn nearest_covered(width: usize, height: usize, covered: &[bool]) -> Vec<u32> {
+    nearest_covered_from(width, height, covered, (width.max(height).next_power_of_two() / 2).max(1))
+}
+
+/// [`nearest_covered`] starting the jump flood at `first_step`: a texel finds its nearest covered
+/// texel reliably only within about `2 * first_step` texels (farther ones may stay `u32::MAX`),
+/// for fewer passes when only a band around the covered texels matters.
+fn nearest_covered_from(width: usize, height: usize, covered: &[bool], first_step: usize) -> Vec<u32> {
     use rayon::prelude::*;
     let n = width * height;
     assert_eq!(covered.len(), n);
@@ -21,7 +28,7 @@ pub fn nearest_covered(width: usize, height: usize, covered: &[bool]) -> Vec<u32
     let pack = |i: usize| ((i / width) << 16 | (i % width)) as u32;
     let mut seed: Vec<u32> = (0..n).into_par_iter().map(|i| if covered[i] { pack(i) } else { NONE }).collect();
     let mut next = vec![NONE; n];
-    let mut step = (width.max(height).next_power_of_two() / 2).max(1);
+    let mut step = first_step.max(1);
     loop {
         let src = &seed;
         next.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
@@ -335,6 +342,107 @@ pub fn diffuse_fill(width: usize, height: usize, comps: usize, data: &mut [f32],
     }
 }
 
+/// One gutter texel of a [`DisplayPadding`]: texel `dst` of its tile shows texel `src` of tile
+/// `src_tile` (texel indices within a tile, row-major).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadTexel {
+    pub dst: u16,
+    pub src: u16,
+    pub src_tile: u32,
+}
+
+/// UV padding for display: the gutter texels within `radius` of the covered (UV island) texels,
+/// each with the island texel whose value it shows. Uploading textures through it keeps
+/// mipmapped and bilinear sampling from mixing what lies outside the islands into their borders
+/// (the layers below a stroke, or nothing at all), which drew thin lines along every UV seam.
+/// The radius is at most one tile, so a gutter texel's source is in its tile or a neighbour.
+#[derive(Clone, Debug, Default)]
+pub struct DisplayPadding {
+    pub width: u32,
+    pub height: u32,
+    pub radius: u32,
+    tiles_x: u32,
+    tiles: Vec<Box<[PadTexel]>>,
+}
+
+impl DisplayPadding {
+    /// `covered` holds `width × height` texels, row-major. `radius` is clamped to one tile.
+    pub fn new(width: u32, height: u32, covered: &[bool], radius: u32) -> Self {
+        use crate::tiled::TILE_SIZE;
+        use rayon::prelude::*;
+        let (w, h) = (width as usize, height as usize);
+        assert_eq!(covered.len(), w * h);
+        let radius = radius.clamp(1, TILE_SIZE);
+        let tiles_x = width.div_ceil(TILE_SIZE);
+        let tiles_y = height.div_ceil(TILE_SIZE);
+        let nearest = nearest_covered_from(w, h, covered, radius.next_power_of_two() as usize);
+        let r2 = (radius * radius) as i64;
+        let tiles = (0..(tiles_x * tiles_y) as usize)
+            .into_par_iter()
+            .map(|t| {
+                let (x0, y0) = ((t as u32 % tiles_x) * TILE_SIZE, (t as u32 / tiles_x) * TILE_SIZE);
+                let mut out = Vec::new();
+                for y in y0..(y0 + TILE_SIZE).min(height) {
+                    for x in x0..(x0 + TILE_SIZE).min(width) {
+                        let i = y as usize * w + x as usize;
+                        let s = nearest[i];
+                        if covered[i] || s == u32::MAX {
+                            continue;
+                        }
+                        let (sx, sy) = (s % width, s / width);
+                        let (dx, dy) = (sx as i64 - x as i64, sy as i64 - y as i64);
+                        if dx * dx + dy * dy > r2 {
+                            continue;
+                        }
+                        out.push(PadTexel {
+                            dst: ((y - y0) * TILE_SIZE + (x - x0)) as u16,
+                            src: ((sy % TILE_SIZE) * TILE_SIZE + sx % TILE_SIZE) as u16,
+                            src_tile: (sy / TILE_SIZE) * tiles_x + sx / TILE_SIZE,
+                        });
+                    }
+                }
+                out.into_boxed_slice()
+            })
+            .collect();
+        Self { width, height, radius, tiles_x, tiles }
+    }
+
+    /// The padded texels of tile `index` (empty for tiles without gutter near an island).
+    pub fn tile(&self, index: usize) -> &[PadTexel] {
+        self.tiles.get(index).map_or(&[], |t| t)
+    }
+
+    /// `tiles` plus every neighbouring tile whose padding reads from one of them: the tiles to
+    /// upload again when `tiles` changed. Sorted, without duplicates.
+    pub fn affected(&self, tiles: &[usize]) -> Vec<usize> {
+        let mut out: Vec<usize> = tiles.to_vec();
+        let tiles_y = self.tiles.len() as u32 / self.tiles_x.max(1);
+        for &t in tiles {
+            let (tx, ty) = (t as u32 % self.tiles_x.max(1), t as u32 / self.tiles_x.max(1));
+            for ny in ty.saturating_sub(1)..=(ty + 1).min(tiles_y.saturating_sub(1)) {
+                for nx in tx.saturating_sub(1)..=(tx + 1).min(self.tiles_x.saturating_sub(1)) {
+                    let n = (ny * self.tiles_x + nx) as usize;
+                    if n != t && self.tile(n).iter().any(|p| p.src_tile as usize == t) {
+                        out.push(n);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Tiles that hold padded texels.
+    pub fn padded_tiles(&self) -> impl Iterator<Item = usize> + '_ {
+        self.tiles.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(|(i, _)| i)
+    }
+
+    pub fn memory_bytes(&self) -> usize {
+        self.tiles.iter().map(|t| t.len() * std::mem::size_of::<PadTexel>()).sum::<usize>() + self.tiles.len() * std::mem::size_of::<Box<[PadTexel]>>()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,4 +579,47 @@ mod tests {
             assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{w}x{h}x{comps}");
         }
     }
+
+    #[test]
+    fn display_padding_maps_the_band_around_islands_to_their_nearest_texels() {
+        use crate::tiled::TILE_SIZE;
+        let (w, h) = (200usize, 136usize);
+        // Two islands: a square in tile (0, 0) ending 2 texels before tile (1, 0), and a sliver.
+        let covered: Vec<bool> = (0..w * h).map(|i| {
+            let (x, y) = (i % w, i / w);
+            (20..62).contains(&x) && (10..40).contains(&y) || (x + y == 150 && x > 100)
+        }).collect();
+        let radius = 6;
+        let pad = DisplayPadding::new(w as u32, h as u32, &covered, radius);
+        let mut padded = vec![false; w * h];
+        let tiles_x = (w as u32).div_ceil(TILE_SIZE);
+        for t in 0..(tiles_x * (h as u32).div_ceil(TILE_SIZE)) as usize {
+            let (x0, y0) = ((t as u32 % tiles_x) * TILE_SIZE, (t as u32 / tiles_x) * TILE_SIZE);
+            for p in pad.tile(t) {
+                let (x, y) = (x0 + p.dst as u32 % TILE_SIZE, y0 + p.dst as u32 / TILE_SIZE);
+                let (sx0, sy0) = ((p.src_tile % tiles_x) * TILE_SIZE, (p.src_tile / tiles_x) * TILE_SIZE);
+                let (sx, sy) = (sx0 + p.src as u32 % TILE_SIZE, sy0 + p.src as u32 / TILE_SIZE);
+                let i = y as usize * w + x as usize;
+                assert!(!covered[i], "covered texels keep their own value");
+                assert!(covered[sy as usize * w + sx as usize], "the source is an island texel");
+                let d2 = |a: (i64, i64), b: (i64, i64)| (a.0 - b.0).pow(2) + (a.1 - b.1).pow(2);
+                let best = (0..w * h).filter(|&k| covered[k]).map(|k| d2((x as i64, y as i64), ((k % w) as i64, (k / w) as i64))).min().unwrap();
+                assert_eq!(d2((x as i64, y as i64), (sx as i64, sy as i64)), best, "nearest island texel for ({x}, {y})");
+                padded[i] = true;
+            }
+        }
+        // Every gutter texel within the radius is padded, none beyond it.
+        for i in 0..w * h {
+            if covered[i] { continue; }
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            let best = (0..w * h).filter(|&k| covered[k]).map(|k| ((k % w) as i64 - x).pow(2) + ((k / w) as i64 - y).pow(2)).min().unwrap();
+            assert_eq!(padded[i], best <= (radius * radius) as i64, "texel ({x}, {y}) at squared distance {best}");
+        }
+        // The square's padding reaches into tile 1: a change in tile 0 uploads tile 1 again, but
+        // not the other way round (tile 1 holds the sliver, whose padding spills into tile 2).
+        assert_eq!(pad.affected(&[0]), vec![0, 1]);
+        assert_eq!(pad.affected(&[1]), vec![1, 2]);
+        assert!(pad.padded_tiles().count() >= 2);
+    }
+
 }

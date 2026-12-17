@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use egui_wgpu::wgpu;
 use half::f16;
 use subcraft_core::ChannelKind;
+use subcraft_image::dilate::DisplayPadding;
 use subcraft_image::{TILE_SIZE, TILE_TEXELS, TiledImage};
 
 /// Channels the viewport shader reads, in binding order (after the sampler).
@@ -98,6 +99,21 @@ impl ChannelTexture {
         self.upload(queue, image, &allocated);
     }
 
+    /// [`ChannelTexture::upload_all`] through display padding: the fill tiles whose gutter shows
+    /// an allocated neighbour's island texels are uploaded too.
+    pub fn upload_all_padded(&self, device: &wgpu::Device, queue: &wgpu::Queue, image: &TiledImage, padding: Option<&DisplayPadding>) {
+        let Some(padding) = padding else { return self.upload_all(device, queue, image) };
+        let allocated: Vec<usize> = (0..image.tile_count()).filter(|&t| image.is_allocated(t)).collect();
+        let tiles = padding.affected(&allocated);
+        let unallocated: Vec<usize> = tiles.iter().copied().filter(|&t| !image.is_allocated(t)).collect();
+        // Clear + allocated tiles as before, then the fill tiles that border islands.
+        self.upload_all(device, queue, image);
+        self.upload_padded(queue, image, &unallocated, Some(padding));
+        // The allocated tiles again, now padded (upload_all wrote them without padding).
+        let padded: Vec<usize> = allocated.into_iter().filter(|&t| !padding.tile(t).is_empty()).collect();
+        self.upload_padded(queue, image, &padded, Some(padding));
+    }
+
     /// 1×1 texture holding a constant (channel default when a texture set lacks the channel).
     pub fn constant(device: &wgpu::Device, queue: &wgpu::Queue, value: [f32; 4], comps: usize, label: &str) -> Self {
         let t = Self::new(device, 1, comps, label);
@@ -113,11 +129,18 @@ impl ChannelTexture {
 
     /// Upload tiles of `image` (same size; 3-component images are padded to RGBA).
     pub fn upload(&self, queue: &wgpu::Queue, image: &TiledImage, tiles: &[usize]) {
+        self.upload_padded(queue, image, tiles, None);
+    }
+
+    /// [`ChannelTexture::upload`] with the gutter texels of `padding` (when given) showing their
+    /// island texel instead of their own value.
+    pub fn upload_padded(&self, queue: &wgpu::Queue, image: &TiledImage, tiles: &[usize], padding: Option<&DisplayPadding>) {
         let src_comps = image.comps();
         // GPU texel layout: there is no 3-component float format, RGB is stored as RGBA.
         let comps = if src_comps == 3 { 4 } else { src_comps };
         let mut fill_tile: Option<Vec<f16>> = None;
         let mut padded: Vec<f16> = Vec::new();
+        let mut padded_tile: Vec<f16>;
         for &t in tiles {
             let r = image.tile_rect(t);
             let data: &[f16] = match image.tile(t) {
@@ -136,6 +159,25 @@ impl ChannelTexture {
                     }
                     (0..TILE_TEXELS * comps).map(|i| f16::from_f32(f[i % comps])).collect()
                 }),
+            };
+            let pads = padding.map_or(&[][..], |p| p.tile(t));
+            let data: &[f16] = if pads.is_empty() {
+                data
+            } else {
+                let mut out = data.to_vec();
+                let fill = image.fill().map(f16::from_f32);
+                for p in pads {
+                    let d = p.dst as usize * comps;
+                    match image.tile(p.src_tile as usize) {
+                        Some(src) => {
+                            let s = p.src as usize * src_comps;
+                            out[d..d + src_comps].copy_from_slice(&src.data[s..s + src_comps]);
+                        }
+                        None => out[d..d + src_comps].copy_from_slice(&fill[..src_comps]),
+                    }
+                }
+                padded_tile = out;
+                &padded_tile
             };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
