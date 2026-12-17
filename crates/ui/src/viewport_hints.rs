@@ -371,7 +371,7 @@ mod tests {
         let mut c = ctx(Tool::Brush);
         assert_eq!(keys_of(&c, "Orbit"), "Alt+LMB or RMB (add Shift to snap every 90°)");
         c.nav = NavScheme::Blender;
-        assert_eq!(keys_of(&c, "Orbit"), "MMB or Alt+LMB (Alt+MMB click centers the view on the model)");
+        assert_eq!(keys_of(&c, "Orbit"), "MMB, RMB or Alt+LMB (Alt+MMB click centers the view on the model)");
         assert_eq!(keys_of(&c, "Pan"), "Shift+MMB or Alt+Shift+LMB");
     }
 

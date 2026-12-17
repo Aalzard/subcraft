@@ -16,7 +16,8 @@ pub enum NavScheme {
     /// key light. Ctrl+MMB (focus) and Ctrl+Alt+RMB (texture set) are clicks, not navigation.
     #[default]
     Painter,
-    /// MMB orbit, Shift+MMB pan, Ctrl+MMB zoom; Shift+RMB rotates the environment.
+    /// MMB or RMB orbit with no modifier (issue #806), Shift+MMB pan, Ctrl+MMB zoom; Shift+RMB
+    /// rotates the environment.
     Blender,
 }
 
@@ -33,14 +34,14 @@ impl NavScheme {
     pub fn help(self) -> [(&'static str, &'static str); 4] {
         match self {
             NavScheme::Painter => [("Orbit", "Alt+LMB or RMB drag (add Shift to snap every 90°)"), ("Pan", "MMB or Ctrl+Alt+LMB drag"), ("Zoom", "Wheel or Alt+RMB drag"), ("Rotate environment", "Shift+RMB drag")],
-            NavScheme::Blender => [("Orbit", "MMB or Alt+LMB drag (Alt+MMB click centers the view on the model)"), ("Pan", "Shift+MMB or Alt+Shift+LMB drag"), ("Zoom", "Wheel, Ctrl+MMB or Alt+Ctrl+LMB drag"), ("Rotate environment", "Shift+RMB drag")],
+            NavScheme::Blender => [("Orbit", "MMB, RMB or Alt+LMB drag (Alt+MMB click centers the view on the model)"), ("Pan", "Shift+MMB or Alt+Shift+LMB drag"), ("Zoom", "Wheel, Ctrl+MMB or Alt+Ctrl+LMB drag"), ("Rotate environment", "Shift+RMB drag")],
         }
     }
     /// Short orbit hint for the status bar.
     pub fn orbit_hint(self) -> &'static str {
         match self {
             NavScheme::Painter => "RMB orbit",
-            NavScheme::Blender => "MMB orbit",
+            NavScheme::Blender => "MMB or RMB orbit",
         }
     }
     /// Whether Alt is a navigation modifier (and so must not paint / open menus).
@@ -108,6 +109,10 @@ pub fn mode_for(scheme: NavScheme, i: NavInput) -> NavMode {
             let middle = i.middle || (i.primary && i.alt);
             if i.shift && i.secondary && !middle {
                 NavMode::Environment
+            } else if i.secondary && !middle && !i.ctrl {
+                // A plain right drag orbits too, so the view turns with no modifier on either
+                // button (issue #806). Ctrl+RMB stays the brush size / hardness drag.
+                NavMode::Orbit
             } else if !middle {
                 NavMode::None
             } else if i.ctrl {
@@ -581,8 +586,11 @@ mod tests {
         assert_eq!(mode_for(b, inp(true, false, false, false, false, false)), NavMode::None, "plain LMB paints");
         assert_eq!(mode_for(b, inp(true, false, false, true, false, false)), NavMode::None, "Shift+LMB is the straight line");
         assert!(b.alt_navigates(), "Alt+LMB must not paint under Blender navigation");
-        // Painter's RMB orbit does nothing here.
-        assert_eq!(mode_for(b, inp(false, false, true, false, false, false)), NavMode::None);
+        // A plain RMB drag orbits too (issue #806); Ctrl+RMB stays the brush size / hardness drag.
+        assert_eq!(mode_for(b, inp(false, false, true, false, false, false)), NavMode::Orbit, "RMB orbits");
+        assert_eq!(mode_for(b, inp(false, false, true, false, false, true)), NavMode::Orbit, "Alt+RMB orbits");
+        assert_eq!(mode_for(b, inp(false, false, true, false, true, false)), NavMode::None, "Ctrl+RMB adjusts the brush");
+        assert_eq!(mode_for(b, inp(false, true, true, false, false, false)), NavMode::Orbit, "MMB and RMB together orbit");
         assert_eq!(mode_for(b, inp(false, false, false, true, true, false)), NavMode::None, "modifiers alone");
         assert_eq!(mode_for(b, inp(false, false, true, true, false, false)), NavMode::Environment, "Shift+RMB rotates the environment");
     }
