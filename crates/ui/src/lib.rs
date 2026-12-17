@@ -52,6 +52,7 @@ pub mod tablet;
 pub mod text_panel;
 pub mod panels;
 pub mod panel_scroll;
+pub mod touch;
 pub mod recovery;
 pub mod reset_row;
 pub mod spp_import;

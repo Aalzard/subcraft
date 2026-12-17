@@ -869,7 +869,15 @@ impl ViewportRenderer {
     }
 
     /// Hide the geometry of these material slots in the raster viewport.
-    pub fn set_hidden_slots(&mut self, slots: impl IntoIterator<Item = u32>) {
+    /// Called every frame: the slots are compared in place and a new set is only built when they
+    /// changed.
+    pub fn set_hidden_slots(&mut self, slots: impl IntoIterator<Item = u32> + Clone) {
+        let mut count = 0;
+        let same = slots.clone().into_iter().all(|s| { count += 1; self.hidden_slots.contains(&s) });
+        // `count` may include repeats; a repeat-free equal set has the same length.
+        if same && count == self.hidden_slots.len() {
+            return;
+        }
         let slots: std::collections::HashSet<u32> = slots.into_iter().collect();
         if slots != self.hidden_slots {
             self.hidden_slots = slots;

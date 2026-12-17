@@ -114,6 +114,15 @@ const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.2..=20.0;
 
 /// Zoom by `factor` keeping the texture point at `anchor` (a position relative to the view's
 /// centre) where it is. Returns the new zoom and pan offset.
+/// The 2D view after a frame of finger movement `t`: every finger drag pans, a pinch zooms and a
+/// twist turns about the fingers' centre (`centre`, from the view's centre).
+pub fn touch_view(zoom: f32, offset: egui::Vec2, rotation: f32, t: &crate::touch::TouchMotion, centre: egui::Vec2) -> (f32, egui::Vec2, f32) {
+    let offset = offset + t.one + t.multi;
+    let (zoom, offset) = if t.zoom.is_finite() && t.zoom > 0.0 && t.zoom != 1.0 { zoom_about(zoom, offset, centre, t.zoom) } else { (zoom, offset) };
+    let (rotation, offset) = if t.twist != 0.0 { rotate_about(rotation, offset, centre, rotation + t.twist) } else { (rotation, offset) };
+    (zoom, offset, rotation)
+}
+
 pub fn zoom_about(zoom: f32, offset: egui::Vec2, anchor: egui::Vec2, factor: f32) -> (f32, egui::Vec2) {
     let next = (zoom * factor).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
     let ratio = next / zoom;
@@ -303,6 +312,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     });
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     state.panel_scroll.add_view(rect, ui.layer_id());
+    state.touch.add_view(rect, ui.layer_id(), crate::touch::ViewKind::View2d);
     state.hovered_2d = response.hovered();
     let (alt, mods, delta) = ui.input(|i| (i.modifiers.alt, i.modifiers, i.pointer.delta()));
     // The wheel zooms on the texture point under the cursor; Alt+RMB drag zooms on the point
@@ -317,6 +327,11 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     if zoom_drag {
         let anchor = ui.input(|i| i.pointer.press_origin()).unwrap_or(rect.center());
         (state.uv.zoom, state.uv.offset) = zoom_about(state.uv.zoom, state.uv.offset, anchor - rect.center(), ((delta.x - delta.y) * 0.01).exp());
+    }
+    // Fingers (issue #805): drag pans, two fingers pinch to zoom and twist to turn the texture.
+    if let Some(t) = state.touch.take(rect) {
+        (state.uv.zoom, state.uv.offset, state.uv.rotation) = touch_view(state.uv.zoom, state.uv.offset, state.uv.rotation, &t, t.centre - rect.center());
+        state.uv.rotation_raw = state.uv.rotation;
     }
     let typing = ui.ctx().egui_wants_keyboard_input();
     // Hold S and drag to place the stencil over this view, hold N to paint without it: the same
@@ -806,7 +821,7 @@ fn paint_input(state: &mut UiState, ui: &Ui, response: &egui::Response, image: F
     let texels_per_px = resolution as f32 / image.side().max(1.0);
     let now = ui.input(|i| i.time);
     // Pen pressure, as in the 3D view (a mouse reports none: 1).
-    let (pressure, carried) = crate::viewport::pen_pressure(&ui.input(|i| i.events.clone()), state.pen_pressure);
+    let (pressure, carried) = ui.input(|i| crate::viewport::pen_pressure(&i.events, state.pen_pressure));
     state.pen_pressure = carried;
     let pressure = state.recovery.prefs.viewport.pressure_curve.apply(pressure);
     // Polygon fill: a click fills the element under the cursor, a drag every element the UV box touches.
@@ -977,6 +992,25 @@ mod navigation_tests {
         }
         // Zooming on the view centre with no pan leaves the pan alone.
         assert_eq!(zoom_about(1.0, egui::Vec2::ZERO, egui::Vec2::ZERO, 2.0), (2.0, egui::Vec2::ZERO));
+    }
+
+    #[test]
+    fn fingers_pan_pinch_and_twist_the_texture_about_their_centre() {
+        let none = crate::touch::TouchMotion::default();
+        let drag = crate::touch::TouchMotion { one: egui::vec2(5.0, -3.0), ..none };
+        assert_eq!(touch_view(1.0, egui::vec2(10.0, 0.0), 0.0, &drag, egui::Vec2::ZERO), (1.0, egui::vec2(15.0, -3.0), 0.0));
+        // The texture point under the fingers stays under them while pinching and twisting.
+        let point = |zoom: f32, offset: egui::Vec2, rotation: f32, at: egui::Vec2| {
+            let d = (at - offset) / zoom;
+            let (s, c) = (-rotation).sin_cos();
+            egui::vec2(d.x * c - d.y * s, d.x * s + d.y * c)
+        };
+        let centre = egui::vec2(60.0, -20.0);
+        let pinch = crate::touch::TouchMotion { zoom: 1.5, twist: 0.4, ..none };
+        let (z, o, r) = touch_view(1.2, egui::vec2(10.0, 5.0), 0.1, &pinch, centre);
+        assert!((z - 1.8).abs() < 1e-5 && (r - 0.5).abs() < 1e-6);
+        let (before, after) = (point(1.2, egui::vec2(10.0, 5.0), 0.1, centre), point(z, o, r, centre));
+        assert!((before - after).length() < 1e-3, "{before:?} moved to {after:?}");
     }
 
     #[test]

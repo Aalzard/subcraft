@@ -277,6 +277,8 @@ pub struct UiState {
     pub uv: UvView,
     /// Ctrl+Alt+drag scrolls the panel under the pointer (Painter's tablet scroll).
     pub panel_scroll: crate::panel_scroll::PanelScroll,
+    /// Touchscreen gestures for the 3D and 2D views.
+    pub touch: crate::touch::TouchNav,
     pub painting: bool,
     /// Time (seconds) layer computation started running with no stroke in progress; the 3D
     /// view's progress bar waits for it to last a moment (see `viewport::computing_bar_visible`).
@@ -622,6 +624,7 @@ impl UiState {
             last_view_size: [1280, 720],
             last_view_rect: egui::Rect::NOTHING,
             panel_scroll: Default::default(),
+            touch: Default::default(),
             uv: UvView { zoom: 1.0, offset: egui::Vec2::ZERO, rotation: 0.0, rotation_raw: 0.0, source: PreviewSource::Channel(ChannelKind::BaseColor), texture: None, painting: false, last_point: None, fill_box: None, parts_box: None, shape_box: None, frame: None, material: false, material_image: None },
             painting: false,
             computing_since: None,

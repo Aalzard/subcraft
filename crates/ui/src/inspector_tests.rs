@@ -557,3 +557,72 @@ fn effect_rows_add_select_edit_and_route_paint_effects_to_the_brush() {
     assert!(active(&app, Tab::Brush));
     assert_eq!(app.state.session.history().entries().len(), history + 3);
 }
+
+/// A frame whose events first go through the app's raw-input hook (touch gestures, pen fixer),
+/// as eframe runs it.
+fn hooked_frame(app: &mut SubcraftApp, ctx: &egui::Context, events: Vec<Event>) {
+    let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1300.0))), events, ..Default::default() };
+    eframe::App::raw_input_hook(app, ctx, &mut raw);
+    let mut out = ctx.run_ui(raw, |ui| app.workspace(ui));
+    out.textures_delta.clear();
+}
+
+/// What egui-winit sends for a finger: the touch, then mouse events for the first finger only.
+fn finger(id: u64, phase: egui::TouchPhase, pos: Pos2, mouse: bool) -> Vec<Event> {
+    let mut ev = vec![Event::Touch { device_id: egui::TouchDeviceId(3), id: egui::TouchId(id), phase, pos, force: None }];
+    if mouse {
+        let press = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        match phase {
+            egui::TouchPhase::Start => ev.extend([Event::PointerMoved(pos), press(true)]),
+            egui::TouchPhase::Move => ev.push(Event::PointerMoved(pos)),
+            _ => ev.extend([press(false), Event::PointerGone]),
+        }
+    }
+    ev
+}
+
+/// Issue #805: in the real 3D view a finger turns the camera and never paints, two fingers
+/// pinch to zoom; with Touch input on "Like a mouse" the same finger paints instead.
+#[test]
+fn fingers_on_the_3d_view_move_the_camera_and_only_like_a_mouse_paints() {
+    use egui::TouchPhase::{End, Move, Start};
+    let (mut app, ctx, _) = setup();
+    app.dock = DockState::new(vec![Tab::Viewport]);
+    app.state.tool = crate::state::Tool::Brush;
+    settle(&mut app, &ctx);
+    let c = app.state.last_view_rect.center();
+    assert!(app.state.last_view_rect.width() > 100.0);
+    let pushes = app.state.session.history().pushes();
+    let yaw = app.state.camera.yaw;
+    hooked_frame(&mut app, &ctx, finger(1, Start, c, true));
+    for step in 1..=4 {
+        hooked_frame(&mut app, &ctx, finger(1, Move, c + egui::vec2(15.0 * step as f32, 0.0), true));
+        assert!(!app.state.painting, "a finger never starts a stroke");
+    }
+    hooked_frame(&mut app, &ctx, finger(1, End, c + egui::vec2(60.0, 0.0), true));
+    settle(&mut app, &ctx);
+    assert!((app.state.camera.yaw - yaw).abs() > 0.1, "one finger orbits: {} -> {}", yaw, app.state.camera.yaw);
+    assert_eq!(app.state.session.history().pushes(), pushes, "nothing was painted");
+
+    // Two fingers spreading apart zoom in.
+    let distance = app.state.camera.distance;
+    let (a, b) = (c - egui::vec2(40.0, 0.0), c + egui::vec2(40.0, 0.0));
+    hooked_frame(&mut app, &ctx, [finger(1, Start, a, true), finger(2, Start, b, false)].concat());
+    hooked_frame(&mut app, &ctx, [finger(1, Move, a - egui::vec2(40.0, 0.0), true), finger(2, Move, b + egui::vec2(40.0, 0.0), false)].concat());
+    hooked_frame(&mut app, &ctx, [finger(2, End, b + egui::vec2(40.0, 0.0), false), finger(1, End, a - egui::vec2(40.0, 0.0), true)].concat());
+    settle(&mut app, &ctx);
+    assert!(app.state.camera.distance < distance * 0.75, "pinching out zooms in: {distance} -> {}", app.state.camera.distance);
+    assert_eq!(app.state.session.history().pushes(), pushes);
+
+    // Like a mouse: the finger paints and the camera stays.
+    app.state.recovery.prefs.touch_mode = crate::touch::TouchMode::Mouse;
+    let yaw = app.state.camera.yaw;
+    hooked_frame(&mut app, &ctx, finger(1, Start, c, true));
+    for step in 1..=4 {
+        hooked_frame(&mut app, &ctx, finger(1, Move, c + egui::vec2(15.0 * step as f32, 0.0), true));
+    }
+    hooked_frame(&mut app, &ctx, finger(1, End, c + egui::vec2(60.0, 0.0), true));
+    settle(&mut app, &ctx);
+    assert_eq!(app.state.camera.yaw, yaw, "the camera stays");
+    assert!(app.state.session.history().pushes() > pushes, "the finger painted a stroke");
+}

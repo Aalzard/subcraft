@@ -196,9 +196,23 @@ impl Session {
         if want != self.part_view.excluded {
             self.part_view.excluded = want;
             self.refresh_part_view();
-        } else if self.hidden_set_ids() != self.part_view.hidden_sets {
+        } else if !self.hidden_sets_unchanged() {
             self.refresh_part_view();
         }
+    }
+
+    /// The texture sets hidden now are the ones the part view was built with (every frame:
+    /// compares in place instead of collecting a new set).
+    fn hidden_sets_unchanged(&self) -> bool {
+        let known = &self.part_view.hidden_sets;
+        let mut count = 0;
+        for ts in &self.document().texture_sets {
+            if self.is_set_hidden(ts.id) {
+                if !known.contains(&ts.id) { return false; }
+                count += 1;
+            }
+        }
+        count == known.len()
     }
 
     fn hidden_set_ids(&self) -> BTreeSet<TextureSetId> {

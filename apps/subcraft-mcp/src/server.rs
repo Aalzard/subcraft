@@ -88,6 +88,21 @@ impl Server {
         }
     }
 
+    /// Orderly end: an unfinished stroke is cancelled, the project dropped, then the renderer
+    /// and the GPU device after the queue went idle (a device dropped with work in flight can
+    /// block in some drivers' teardown).
+    pub fn shutdown(&mut self) {
+        if let Some(s) = self.session.as_mut()
+            && s.is_stroking()
+        {
+            s.cancel_stroke();
+        }
+        self.session = None;
+        if let Some(gpu) = self.gpu.take() {
+            gpu.shutdown();
+        }
+    }
+
     pub fn session(&mut self) -> Res<&mut Session> {
         self.session.as_mut().ok_or_else(|| "no project is open: use project_new (from a model) or project_open first".to_string())
     }

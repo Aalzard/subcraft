@@ -53,6 +53,26 @@ pub fn pen_pose() -> Option<subcraft_paint::PenPose> {
     guard.filter(|(_, at)| at.elapsed() <= POSE_LIFETIME).map(|(p, _)| p)
 }
 
+/// Windows Ink pointer ids the pen backend has seen (winit reports a pen as a touch whose id is
+/// the pointer id, and a first contact can come without pressure). Touch gestures
+/// (`crate::touch`) never take these.
+static PEN_POINTERS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Remember that pointer `id` is a pen (called by the Windows backend).
+pub fn note_pen_pointer(id: u64) {
+    let mut ids = PEN_POINTERS.lock().unwrap_or_else(|e| e.into_inner());
+    if !ids.contains(&id) {
+        // A handful of pens at most; ids are stable per device.
+        if ids.len() >= 16 { ids.remove(0); }
+        ids.push(id);
+    }
+}
+
+/// Whether touch contact `id` is a pen pointer the platform backend saw.
+pub fn is_pen_pointer(id: TouchId) -> bool {
+    PEN_POINTERS.lock().unwrap_or_else(|e| e.into_inner()).contains(&id.0)
+}
+
 /// Device id of the touch events this module produces. `pen_input::PenInputFixer` leaves them
 /// alone: the Wayland backend emits its own pointer events, and on X11 winit does.
 pub const TABLET_DEVICE: TouchDeviceId = TouchDeviceId(0x5375_6263_7261_6674);

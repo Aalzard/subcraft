@@ -535,26 +535,86 @@ pub fn apply(ctx: &egui::Context) {
         ]
         .into();
         let sp = &mut s.spacing;
+        sp.window_margin = Margin::same(16);
+        sp.menu_margin = Margin::same(6);
+        sp.indent = 16.0;
+        sp.slider_width = 150.0;
+        sp.combo_width = 150.0;
+        sp.icon_spacing = 8.0;
+        sp.tooltip_width = 320.0;
+        touch_sizes(s, touch_friendly());
+        s.interaction.selectable_labels = false;
+    });
+}
+
+/// Settings > General > Touch-friendly controls is in use (per thread in tests, like the theme).
+#[cfg(not(test))]
+static TOUCH_FRIENDLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static TOUCH_FRIENDLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(not(test))]
+fn touch_friendly() -> bool {
+    TOUCH_FRIENDLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(test)]
+fn touch_friendly() -> bool {
+    TOUCH_FRIENDLY.with(std::cell::Cell::get)
+}
+
+/// Set the touch-friendly flag, returning the previous value.
+#[cfg(not(test))]
+fn swap_touch_friendly(on: bool) -> bool {
+    TOUCH_FRIENDLY.swap(on, std::sync::atomic::Ordering::Relaxed)
+}
+#[cfg(test)]
+fn swap_touch_friendly(on: bool) -> bool {
+    TOUCH_FRIENDLY.with(|c| c.replace(on))
+}
+
+/// The sizes Touch-friendly controls changes: hit targets, gaps, slider rails, checkboxes,
+/// scroll bars and resize handles (issue #805). Off: the normal desktop sizes.
+pub fn touch_sizes(s: &mut egui::Style, on: bool) {
+    let sp = &mut s.spacing;
+    if on {
+        sp.item_spacing = egui::vec2(SP_S * 1.5, SP_S * 1.25);
+        sp.button_padding = egui::vec2(14.0, 9.0);
+        // Taller interact size: rows, combo boxes and slider handles grow with it.
+        sp.interact_size = egui::vec2(44.0, 32.0);
+        sp.slider_rail_height = 8.0;
+        sp.icon_width = 24.0;
+        sp.icon_width_inner = 14.0;
+        sp.menu_spacing = 8.0;
+        sp.scroll.bar_width = 14.0;
+        sp.scroll.floating = false;
+        s.interaction.resize_grab_radius_side = 12.0;
+        s.interaction.resize_grab_radius_corner = 16.0;
+    } else {
         sp.item_spacing = egui::vec2(SP_S, SP_S);
         sp.button_padding = egui::vec2(10.0, 5.0);
         // Sliders derive their circular handle radius from this height; padding and explicit
         // button sizes retain the larger hit targets used elsewhere.
         sp.interact_size = egui::vec2(36.0, 18.0);
-        sp.window_margin = Margin::same(16);
-        sp.menu_margin = Margin::same(6);
-        sp.indent = 16.0;
-        sp.slider_width = 150.0;
         sp.slider_rail_height = 4.0;
-        sp.combo_width = 150.0;
         sp.icon_width = 16.0;
         sp.icon_width_inner = 9.0;
-        sp.icon_spacing = 8.0;
         sp.menu_spacing = 4.0;
-        sp.tooltip_width = 320.0;
         sp.scroll.bar_width = 6.0;
         sp.scroll.floating = true;
-        s.interaction.selectable_labels = false;
-    });
+        let d = egui::style::Interaction::default();
+        s.interaction.resize_grab_radius_side = d.resize_grab_radius_side;
+        s.interaction.resize_grab_radius_corner = d.resize_grab_radius_corner;
+    }
+}
+
+/// Switch Touch-friendly controls on or off when the setting changed (called every frame).
+pub fn follow_touch(ctx: &egui::Context, on: bool) {
+    if swap_touch_friendly(on) != on {
+        ctx.global_style_mut(|s| touch_sizes(s, on));
+        ctx.request_repaint();
+    }
 }
 
 /// Switch to `kind`: the next frame draws with it (Settings > General > Theme).
@@ -940,6 +1000,24 @@ mod tests {
                 assert_eq!((p.bg_1, p.text, p.error, p.radius), (base.bg_1, base.text, base.error, base.radius), "{kind:?}: only the accent changes");
             }
         }
+    }
+
+    #[test]
+    fn touch_friendly_controls_grow_the_hit_targets_and_switch_back() {
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let normal = ctx.global_style().spacing.clone();
+        follow_touch(&ctx, true);
+        let touch = ctx.global_style().spacing.clone();
+        assert!(touch.interact_size.y >= 30.0 && touch.interact_size.y > normal.interact_size.y);
+        assert!(touch.scroll.bar_width > normal.scroll.bar_width && !touch.scroll.floating);
+        assert!(touch.icon_width > normal.icon_width && touch.button_padding.y > normal.button_padding.y);
+        // Applying the theme again (fonts reload) keeps the touch sizes while the setting is on.
+        apply(&ctx);
+        assert_eq!(ctx.global_style().spacing.interact_size, touch.interact_size);
+        follow_touch(&ctx, false);
+        assert_eq!(ctx.global_style().spacing.interact_size, normal.interact_size);
+        assert_eq!(ctx.global_style().spacing.scroll.bar_width, normal.scroll.bar_width);
     }
 
     #[test]
