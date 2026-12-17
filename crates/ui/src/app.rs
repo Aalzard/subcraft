@@ -2695,7 +2695,7 @@ impl eframe::App for SubcraftApp {
         }
         self.state.begin_frame();
         self.state.sync_gpu();
-        if self.state.session.composites_pending() {
+        if self.state.session.composites_pending() || self.state.padding_pending {
             ctx.request_repaint_after(PENDING_POLL);
         }
         if let Some(due) = crate::mask_view::refresh_due(&self.state) {

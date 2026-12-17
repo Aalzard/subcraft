@@ -297,4 +297,63 @@ mod tests {
         );
         assert!((read(&device, &queue, &t, 12)[0] - 0.5).abs() < 0.001);
     }
+
+    /// Display padding: gutter texels near an island show its value at level 0, so the mips of
+    /// the island border hold only island texels; a change in one tile updates the gutter it
+    /// spills into in the next tile.
+    #[test]
+    fn padded_uploads_keep_the_gutter_out_of_island_borders() {
+        use subcraft_image::dilate::DisplayPadding;
+        let Some((_, device, queue)) = crate::headless::device() else {
+            eprintln!("no adapter: skipping");
+            return;
+        };
+        let generator = MipGenerator::new(&device);
+        let island = |x: u32, y: u32| (8..62).contains(&x) && (8..56).contains(&y);
+        let covered: Vec<bool> = (0..128 * 128).map(|i| island(i % 128, i / 128)).collect();
+        let padding = DisplayPadding::new(128, 128, &covered, 8);
+        for comps in [1, 3] {
+            let mut image = TiledImage::new(128, 128, comps, [0.25; 4]);
+            for y in 0..128 {
+                for x in 0..128 {
+                    if island(x, y) {
+                        image.set(x, y, [1.0; 4]);
+                    }
+                }
+            }
+            let texel = |data: &[f32], size: u32, x: u32, y: u32| data[((y * size + x) * if comps == 3 { 4 } else { 1 }) as usize];
+            let plain = ChannelTexture::new_mipmapped(&device, 128, comps, "plain", &generator.layout);
+            plain.upload_all(&device, &queue, &image);
+            generator.update(&device, &queue, &plain, &image, None);
+            let t = ChannelTexture::new_mipmapped(&device, 128, comps, "padded", &generator.layout);
+            t.upload_all_padded(&device, &queue, &image, Some(&padding));
+            generator.update(&device, &queue, &t, &image, None);
+            let (l0, l2) = (read(&device, &queue, &t, 0), read(&device, &queue, &t, 2));
+            assert_eq!(texel(&l0, 128, 30, 30), 1.0, "island");
+            assert_eq!(texel(&l0, 128, 66, 30), 1.0, "gutter in the next tile, 5 texels out");
+            assert_eq!(texel(&l0, 128, 30, 61), 1.0, "gutter below, 6 texels out");
+            assert_eq!(texel(&l0, 128, 72, 30), 0.25, "beyond the radius");
+            // Level 2 texel 15 averages x 60..64: two island texels and two gutter texels.
+            assert_eq!(texel(&l2, 32, 15, 7), 1.0, "padded border mip");
+            assert_eq!(texel(&read(&device, &queue, &plain, 2), 32, 15, 7), 0.625, "unpadded border mip mixed the gutter in");
+            // An edit at the island's right border (tile 0) reaches the gutter in tile 1.
+            for y in 8..56 {
+                image.set(61, y, [0.5; 4]);
+            }
+            let tiles = padding.affected(&[0]);
+            assert_eq!(tiles, vec![0, 1]);
+            t.upload_padded(&queue, &image, &tiles, Some(&padding));
+            generator.update(&device, &queue, &t, &image, Some(&tiles));
+            let l0 = read(&device, &queue, &t, 0);
+            assert_eq!(texel(&l0, 128, 61, 30), 0.5);
+            assert_eq!(texel(&l0, 128, 66, 30), 0.5, "tile 1's gutter follows its source");
+            let full = ChannelTexture::new_mipmapped(&device, 128, comps, "full", &generator.layout);
+            full.upload_all_padded(&device, &queue, &image, Some(&padding));
+            generator.update(&device, &queue, &full, &image, None);
+            for level in 0..8 {
+                assert_eq!(read(&device, &queue, &t, level), read(&device, &queue, &full, level), "comps {comps}, level {level}");
+            }
+        }
+    }
+
 }

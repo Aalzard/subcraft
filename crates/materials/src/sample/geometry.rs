@@ -162,6 +162,10 @@ pub struct TextureSetGeometry {
     edges: Arc<OnceLock<super::edge_distance::SurfaceEdges>>,
     /// Meters of surface per UV unit of this set's triangles (computed on first use).
     uv_meters: OnceLock<f32>,
+    /// Gutter texels shown with their island's value in the viewport (computed on first use).
+    display_padding: OnceLock<Arc<subcraft_image::dilate::DisplayPadding>>,
+    /// A background build of `display_padding` was started.
+    display_padding_started: std::sync::atomic::AtomicBool,
     /// Whole-set results a caller derived from this geometry (the drips of a Dripping Rust
     /// generator), kept while the geometry lives. A handful at most.
     shared: Mutex<Vec<Arc<dyn std::any::Any + Send + Sync>>>,
@@ -209,6 +213,8 @@ impl TextureSetGeometry {
             parts: OnceLock::new(),
             edges: Arc::new(OnceLock::new()),
             uv_meters: OnceLock::new(),
+            display_padding: OnceLock::new(),
+            display_padding_started: Default::default(),
             shared: Mutex::new(Vec::new()),
         }
     }
@@ -230,6 +236,70 @@ impl TextureSetGeometry {
     }
 
     pub const SHARED_LIMIT: usize = 4;
+
+    /// Display padding of this set ([`subcraft_image::dilate::DisplayPadding`]): texels within the
+    /// 1-texel rim of a triangle ([`GEOMETRY_EXPAND`], what paint strokes and fills write) are
+    /// the islands; gutter texels up to [`Self::display_padding_radius`] away show the nearest
+    /// island texel. Built on first use, outside any lock (rayon inside a `OnceLock` init
+    /// reached from rayon jobs can deadlock).
+    pub fn display_padding(&self) -> Arc<subcraft_image::dilate::DisplayPadding> {
+        if let Some(p) = self.display_padding.get() {
+            return p.clone();
+        }
+        use rayon::prelude::*;
+        let res = self.resolution;
+        let tiles: Vec<Vec<bool>> = (0..self.source.bins.len())
+            .into_par_iter()
+            .map(|index| {
+                let bin = &self.source.bins[index];
+                if bin.is_empty() {
+                    return Vec::new();
+                }
+                let (x0, y0) = ((index as u32 % self.tiles_x * TILE_SIZE) as i32, (index as u32 / self.tiles_x * TILE_SIZE) as i32);
+                let clip = IRect::new(x0, y0, x0 + TILE_SIZE as i32, y0 + TILE_SIZE as i32);
+                let mut covered = vec![false; TILE_TEXELS];
+                for &t in bin {
+                    subcraft_mesh::uv_raster::raster_triangle(self.mesh.tri_uvs(t as usize), res, res, clip, GEOMETRY_EXPAND, |h| {
+                        covered[((h.y - y0) as u32 * TILE_SIZE + (h.x - x0) as u32) as usize] = true;
+                    });
+                }
+                covered
+            })
+            .collect();
+        let mut covered = vec![false; (res * res) as usize];
+        for (index, tile) in tiles.iter().enumerate() {
+            let (x0, y0) = (index as u32 % self.tiles_x * TILE_SIZE, index as u32 / self.tiles_x * TILE_SIZE);
+            for (i, &c) in tile.iter().enumerate() {
+                let (x, y) = (x0 + i as u32 % TILE_SIZE, y0 + i as u32 / TILE_SIZE);
+                if c && x < res && y < res {
+                    covered[(y * res + x) as usize] = true;
+                }
+            }
+        }
+        let padding = Arc::new(subcraft_image::dilate::DisplayPadding::new(res, res, &covered, Self::display_padding_radius(res)));
+        self.display_padding.get_or_init(|| padding).clone()
+    }
+
+    /// The display padding if it is built; otherwise starts building it on a background thread
+    /// (once) and returns `None`: an 8K set takes about a second, which must not stall a frame.
+    pub fn display_padding_or_start(self: &Arc<Self>) -> Option<Arc<subcraft_image::dilate::DisplayPadding>> {
+        if let Some(p) = self.display_padding.get() {
+            return Some(p.clone());
+        }
+        if !self.display_padding_started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let geo = self.clone();
+            std::thread::spawn(move || {
+                geo.display_padding();
+            });
+        }
+        None
+    }
+
+    /// How far (texels) the display padding reaches at `resolution`: enough for the mip levels a
+    /// texture is seen at when the model fills a few hundred pixels (16 at 2K, 32 at 4K and up).
+    pub fn display_padding_radius(resolution: u32) -> u32 {
+        (resolution / 128).clamp(4, TILE_SIZE / 2)
+    }
 
     /// The real-world scale of this set's surface for Physical size fills: meters of model
     /// surface per UV unit (the square root of the summed 3D area over the summed UV area of the
@@ -280,6 +350,7 @@ impl TextureSetGeometry {
     /// Bytes of per-texel data built so far (diagnostics).
     pub fn memory_bytes(&self) -> usize {
         self.tiles.iter().filter_map(|t| t.get()).filter(|g| g.texels_built()).count() * TILE_TEXELS * 32
+            + self.display_padding.get().map_or(0, |p| p.memory_bytes())
     }
 
     /// Triangles whose (rim-expanded) UV footprint touches tile `index`.

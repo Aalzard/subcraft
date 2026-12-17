@@ -1014,3 +1014,44 @@ fn depth_culling_keeps_only_the_surface_nearest_to_the_projector() {
         if depth < 0.002 { assert_eq!(*a, 1.0, "at the top edge: kept (z {z})"); }
     }
 }
+
+/// Display padding of a texture set: the 1-texel rim paint and fills write counts as island,
+/// the gutter beyond it shows island texels up to the radius, and every padded texel's source
+/// is an island texel of the same set.
+#[test]
+fn display_padding_covers_the_gutter_around_every_island() {
+    let res = 256;
+    let mesh = Arc::new(primitives::cube(2.0));
+    let geo = TextureSetGeometry::new(mesh.clone(), 0, res);
+    let pad = geo.display_padding();
+    assert_eq!(pad.radius, TextureSetGeometry::display_padding_radius(res));
+    assert!(Arc::ptr_eq(&pad, &geo.display_padding()), "built once");
+    let rim = subcraft_mesh::uv_raster::rasterize_surface(&mesh, 0..mesh.triangle_count(), res, res, 1.0);
+    let ts = subcraft_image::TILE_SIZE;
+    let tiles_x = res.div_ceil(ts);
+    let mut padded = vec![false; (res * res) as usize];
+    for t in 0..(tiles_x * tiles_x) as usize {
+        let (x0, y0) = ((t as u32 % tiles_x) * ts, (t as u32 / tiles_x) * ts);
+        for p in pad.tile(t) {
+            let i = ((y0 + p.dst as u32 / ts) * res + x0 + p.dst as u32 % ts) as usize;
+            let (sx, sy) = ((p.src_tile % tiles_x) * ts + p.src as u32 % ts, (p.src_tile / tiles_x) * ts + p.src as u32 / ts);
+            assert!(!rim.covered(i), "island and rim texels keep their value");
+            assert!(rim.covered((sy * res + sx) as usize), "sources are island texels");
+            padded[i] = true;
+        }
+    }
+    // The cube atlas leaves gutter between its six islands: the texels just outside the rim
+    // are all padded.
+    let mut gutter_next_to_rim = 0;
+    for y in 1..res - 1 {
+        for x in 1..res - 1 {
+            let i = (y * res + x) as usize;
+            if rim.covered(i) { continue; }
+            if [i - 1, i + 1, i - res as usize, i + res as usize].iter().any(|&n| rim.covered(n)) {
+                gutter_next_to_rim += 1;
+                assert!(padded[i], "gutter texel ({x}, {y}) next to an island");
+            }
+        }
+    }
+    assert!(gutter_next_to_rim > 100);
+}

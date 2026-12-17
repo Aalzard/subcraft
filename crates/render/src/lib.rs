@@ -31,6 +31,7 @@ pub mod preview;
 pub mod target;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use egui_wgpu::wgpu;
@@ -417,6 +418,8 @@ pub struct ViewportRenderer {
     sampler: wgpu::Sampler,
     nearest_sampler: wgpu::Sampler,
     mipmaps: mipmap::MipGenerator,
+    /// UV padding per material slot: gutter texels uploaded with their island's value.
+    paddings: HashMap<u32, Arc<subcraft_image::dilate::DisplayPadding>>,
     defaults: HashMap<ChannelKind, ChannelTexture>,
     /// Packs the extended channels of each material (see `extended.rs`).
     pack: extended::PackPass,
@@ -783,7 +786,7 @@ impl ViewportRenderer {
             env_levels: 1,
             env_cdf: Self::env_cdf_buffer(device, &pathtrace::environment_cdf(1, 1, &[1.0, 1.0, 1.0, 1.0])),
             env_sh: [[0.0; 3]; 9],
-            material_layout, no_overlay, anisotropy: 1, sampler, nearest_sampler, mipmaps: mipmap::MipGenerator::new(device), defaults, mesh: None, materials: HashMap::new(), target: None, preview: PreviewPass::new(device), preview_target: None, preview_key: None, preview_runs: 0, texture_generation: 0, scene_generation: 0,
+            material_layout, no_overlay, anisotropy: 1, sampler, nearest_sampler, mipmaps: mipmap::MipGenerator::new(device), paddings: HashMap::new(), defaults, mesh: None, materials: HashMap::new(), target: None, preview: PreviewPass::new(device), preview_target: None, preview_key: None, preview_runs: 0, texture_generation: 0, scene_generation: 0,
             path_tracer: None, hidden_slots: Default::default(), path_target: None, path_support: None, shadow }
     }
 
@@ -931,6 +934,22 @@ impl ViewportRenderer {
         self.bake_preview.set_miss_maps(device, queue, maps);
     }
 
+    /// UV padding of a material slot's textures (`None`: uploaded as they are). Textures of the
+    /// slot's size uploaded afterwards show each gutter texel near an island with the island's
+    /// value, so mipmaps and bilinear filtering never mix the gutter into the island borders.
+    /// Returns true when it changed: the slot's channels must be uploaded again in full.
+    pub fn set_display_padding(&mut self, material_slot: u32, padding: Option<Arc<subcraft_image::dilate::DisplayPadding>>) -> bool {
+        let old = self.paddings.get(&material_slot);
+        if old.map(Arc::as_ptr) == padding.as_ref().map(Arc::as_ptr) {
+            return false;
+        }
+        match padding {
+            Some(p) => self.paddings.insert(material_slot, p),
+            None => self.paddings.remove(&material_slot),
+        };
+        true
+    }
+
     /// Upload `tiles` of a channel's composite (all tiles when `None`, or when the texture had
     /// to be (re)created because size or format changed).
     pub fn upload_channel(
@@ -968,9 +987,13 @@ impl ViewportRenderer {
         self.texture_generation += 1;
         self.scene_generation += 1;
         let tex = &mat.channels[&kind];
+        let padding = self.paddings.get(&material_slot).filter(|p| p.width == image.width() && p.height == image.height());
+        // A changed island texel also changes the gutter texels that show it in neighbouring tiles.
+        let padded_tiles = tiles.filter(|_| !recreate).zip(padding).map(|(t, p)| p.affected(t));
+        let tiles = padded_tiles.as_deref().or(tiles);
         match tiles {
-            Some(t) if !recreate => tex.upload(queue, image, t),
-            _ => tex.upload_all(device, queue, image),
+            Some(t) if !recreate => tex.upload_padded(queue, image, t, padding.map(|p| &**p)),
+            _ => tex.upload_all_padded(device, queue, image, padding.map(|p| &**p)),
         }
         self.mipmaps.update(device, queue, tex, image, if recreate { None } else { tiles });
         if let Some(pt) = &mut self.path_tracer { pt.mark_slot(material_slot); }

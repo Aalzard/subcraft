@@ -1073,6 +1073,17 @@ impl Session {
         &self.scene
     }
 
+    /// UV padding the viewport uploads a texture set's composites through (see
+    /// [`subcraft_image::dilate::DisplayPadding`]): without it, mipmaps blended the gutter (the
+    /// layers under a stroke) into every UV island border, a thin line along each seam that
+    /// low-poly models, with seams on most polygon edges, showed everywhere. Built on first use
+    /// per texture set and resolution on a background thread (`None` until it is ready), shared
+    /// until the mesh or the resolution changes.
+    pub fn display_padding(&self, texture_set: TextureSetId) -> Option<Arc<subcraft_image::dilate::DisplayPadding>> {
+        let ts = self.doc.texture_set(texture_set)?;
+        self.scene.geometry.get(ts.material_slot, ts.resolution).display_padding_or_start()
+    }
+
     /// Guides of the active symmetry, at the planes and axis the stroke paints with: where each
     /// enabled mirror plane cuts the surface, each plane's rectangle, and the radial axis with
     /// one spoke per copy.
