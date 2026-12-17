@@ -340,9 +340,16 @@ impl Session {
     /// The material's base colour (linear) on the model under `screen`, for the colour pickers'
     /// eyedropper; `None` off the model.
     pub fn sample_colour_at(&mut self, camera: &Camera, screen: Vec2) -> Option<[f32; 3]> {
+        self.sample_channel_at(camera, screen, ChannelKind::BaseColor)
+    }
+
+    /// `channel` of the material on the model under `screen` (its stored value: linear for a
+    /// colour, encoded for a normal), for the eyedropper of a swatch that edits that channel;
+    /// the same unlit value the Eyedropper tool takes (issue #804). `None` off the model.
+    pub fn sample_channel_at(&mut self, camera: &Camera, screen: Vec2, channel: ChannelKind) -> Option<[f32; 3]> {
         let pick = self.pick(camera, screen)?;
         let ts = self.document().texture_set_for_slot(pick.material_slot)?.id;
-        self.sample_uv(ts, pick.uv, ChannelKind::BaseColor).map(|v| v.0)
+        self.sample_uv(ts, pick.uv, channel).map(|v| v.0)
     }
 
     pub fn sample_surface(&mut self, camera: &Camera, screen: Vec2, material: bool) -> bool {

@@ -5,10 +5,15 @@
 //! and hex are the sRGB-encoded display values, like in any paint program, and are converted with
 //! `subcraft_core::color` on the way in and out. The widget only edits the `[f32; 3]` it is given;
 //! the caller dispatches the command that applies it.
+//!
+//! A data channel (Normal, Coat Normal) is not a colour: its swatch edits the stored numbers as
+//! they are, so the default normal reads 128, 128, 255 / #8080FF (issue #804), and its
+//! eyedropper samples that channel, as the Eyedropper tool does.
 
 use std::f32::consts::TAU;
 
 use egui::{Color32, CornerRadius, Id, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
+use subcraft_core::ChannelKind;
 use subcraft_core::color::{linear3_to_srgb, srgb3_to_linear};
 
 use crate::theme::{self, BORDER_STRONG, CONTROL_H, TEXT, TEXT_DIM, TEXT_FAINT};
@@ -108,6 +113,28 @@ fn same(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 1e-5)
 }
 
+/// The 0..1 numbers shown for a stored value (RGB, HSV and hex): sRGB for a colour channel,
+/// the stored numbers themselves for a data channel such as Normal.
+pub fn to_display(channel: ChannelKind, value: [f32; 3]) -> [f32; 3] {
+    if channel.is_color() { linear3_to_srgb(value) } else { value }
+}
+
+/// The stored value for shown numbers ([`to_display`] reversed).
+pub fn from_display(channel: ChannelKind, shown: [f32; 3]) -> [f32; 3] {
+    if channel.is_color() { srgb3_to_linear(shown) } else { shown }
+}
+
+/// The linear colour a stored value looks like (swatches, recent colours): a normal shows as the
+/// colour of its 8-bit texel, as in a normal map image.
+fn to_linear(channel: ChannelKind, value: [f32; 3]) -> [f32; 3] {
+    if channel.is_color() { value } else { srgb3_to_linear(value.map(|v| v.clamp(0.0, 1.0))) }
+}
+
+/// The stored value for a linear colour (a recent colour, a pixel read from the screen).
+fn from_linear(channel: ChannelKind, linear: [f32; 3]) -> [f32; 3] {
+    if channel.is_color() { linear } else { linear3_to_srgb(linear).map(|v| v.clamp(0.0, 1.0)) }
+}
+
 /// Swatch fill for a linear colour.
 fn swatch_color(linear: [f32; 3]) -> Color32 {
     let [r, g, b] = linear.map(|v| v.max(0.0));
@@ -129,20 +156,22 @@ enum Zone {
 #[derive(Clone)]
 struct PickerState {
     open: bool,
-    /// The colour when the popup opened (linear), for the "old" swatch.
+    /// The value when the popup opened, for the "old" swatch.
     old: [f32; 3],
     /// Display HSV; kept so hue survives grey / black.
     hsv: [f32; 3],
-    /// The linear value `hsv` belongs to; anything else means the colour changed elsewhere.
+    /// The value `hsv` belongs to; anything else means the colour changed elsewhere.
     synced: [f32; 3],
     drag: Option<Zone>,
     hex_text: String,
     hex_focused: bool,
+    /// What the value is: a colour (linear) or a data channel's numbers.
+    channel: ChannelKind,
 }
 
 impl PickerState {
-    fn new(linear: [f32; 3]) -> Self {
-        Self { open: false, old: linear, hsv: rgb_to_hsv(linear3_to_srgb(linear)), synced: linear, drag: None, hex_text: String::new(), hex_focused: false }
+    fn new(value: [f32; 3], channel: ChannelKind) -> Self {
+        Self { open: false, old: value, hsv: rgb_to_hsv(to_display(channel, value)), synced: value, drag: None, hex_text: String::new(), hex_focused: false, channel }
     }
 }
 
@@ -159,15 +188,18 @@ impl Target<'_> {
     }
     fn set_hsv(&mut self, hsv: [f32; 3]) {
         self.st.hsv = [hsv[0].rem_euclid(1.0), hsv[1].clamp(0.0, 1.0), hsv[2].clamp(0.0, 1.0)];
-        self.apply(srgb3_to_linear(hsv_to_rgb(self.st.hsv)));
+        self.apply(from_display(self.st.channel, hsv_to_rgb(self.st.hsv)));
     }
     fn set_srgb(&mut self, srgb: [f32; 3]) {
         self.st.hsv = hsv_keeping(srgb, self.st.hsv);
-        self.apply(srgb3_to_linear(srgb.map(|v| v.clamp(0.0, 1.0))));
+        self.apply(from_display(self.st.channel, srgb.map(|v| v.clamp(0.0, 1.0))));
     }
     fn set_linear(&mut self, linear: [f32; 3]) {
-        self.st.hsv = hsv_keeping(linear3_to_srgb(linear), self.st.hsv);
-        self.apply(linear);
+        self.set_value(from_linear(self.st.channel, linear));
+    }
+    fn set_value(&mut self, value: [f32; 3]) {
+        self.st.hsv = hsv_keeping(to_display(self.st.channel, value), self.st.hsv);
+        self.apply(value);
     }
     fn apply(&mut self, linear: [f32; 3]) {
         if !same(*self.value, linear) {
@@ -189,12 +221,63 @@ pub fn pick_target(ctx: &egui::Context) -> Option<Id> {
     ctx.data(|d| d.get_temp::<Id>(pick_target_id()))
 }
 
-/// Give the waiting colour button the colour picked on the model (linear), ending the request.
+fn pick_channel_id() -> Id {
+    Id::new("color_picker_pick_channel")
+}
+
+/// The channel the waiting colour button edits: the 3D and 2D views sample this channel of the
+/// material for it (Base Color for swatches that are not a channel).
+pub fn pick_channel(ctx: &egui::Context) -> ChannelKind {
+    ctx.data(|d| d.get_temp::<ChannelKind>(pick_channel_id())).unwrap_or(ChannelKind::BaseColor)
+}
+
+/// Ask for the next click to pick a colour for the button `target`, which edits `channel`.
+pub fn request_pick(ctx: &egui::Context, target: Id, channel: ChannelKind) {
+    ctx.data_mut(|d| {
+        d.insert_temp(pick_target_id(), target);
+        d.insert_temp(pick_channel_id(), channel);
+    });
+}
+
+/// A pick on its way to a colour button: a linear colour (read from the screen) or the
+/// [`pick_channel`] value sampled from the material, in the button's own numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Picked {
+    Linear([f32; 3]),
+    Value([f32; 3]),
+}
+
+impl Default for Picked {
+    fn default() -> Self {
+        Picked::Value([0.0; 3])
+    }
+}
+
+impl Picked {
+    fn value(self, channel: ChannelKind) -> [f32; 3] {
+        match self {
+            Picked::Linear(c) => from_linear(channel, c),
+            Picked::Value(v) => v,
+        }
+    }
+}
+
+/// Give the waiting colour button the colour picked on screen (linear), ending the request.
 pub fn deliver_pick(ctx: &egui::Context, linear: [f32; 3]) {
+    deliver(ctx, Picked::Linear(linear));
+}
+
+/// Give the waiting colour button the [`pick_channel`] value sampled from the material (the
+/// unlit value the Eyedropper tool takes), ending the request.
+pub fn deliver_value(ctx: &egui::Context, value: [f32; 3]) {
+    deliver(ctx, Picked::Value(value));
+}
+
+fn deliver(ctx: &egui::Context, picked: Picked) {
     if let Some(target) = pick_target(ctx) {
         ctx.data_mut(|d| {
             d.remove::<Id>(pick_target_id());
-            d.insert_temp(target.with("picked"), linear);
+            d.insert_temp(target.with("picked"), picked);
         });
     }
 }
@@ -207,7 +290,13 @@ pub fn cancel_pick(ctx: &egui::Context) {
 /// Colour swatch button; a click opens the picker popup. `rgb` is linear. Finished picks go to the
 /// front of `recent` when the popup closes.
 pub fn color_button(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, rgb: &mut [f32; 3], recent: &mut Vec<[f32; 3]>) -> Edit {
-    color_button_response(ui, id_salt, rgb, recent).0
+    color_button_response(ui, id_salt, ChannelKind::BaseColor, rgb, recent).0
+}
+
+/// [`color_button`] for a channel's value: a colour channel's value is linear, a data channel's
+/// (Normal) is edited as stored, and the eyedropper samples `channel` on the model.
+pub fn channel_button(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, channel: ChannelKind, value: &mut [f32; 3], recent: &mut Vec<[f32; 3]>) -> Edit {
+    color_button_response(ui, id_salt, channel, value, recent).0
 }
 
 /// The recent colours shared by every swatch ([`swatch_linear`] and friends) this frame; the app
@@ -229,9 +318,14 @@ pub fn shared_recent(ctx: &egui::Context) -> Option<Vec<[f32; 3]>> {
 /// SubCraft's colour swatch (wheel, sliders, hex, recent colours and the eyedropper) for a
 /// linear colour, as an [`Edit`]; the recent colours are the shared ones.
 pub fn swatch_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> Edit {
+    channel_swatch(ui, ChannelKind::BaseColor, rgb)
+}
+
+/// [`swatch_edit`] for a channel's value (see [`channel_button`]).
+pub fn channel_swatch(ui: &mut Ui, channel: ChannelKind, value: &mut [f32; 3]) -> Edit {
     let salt = ui.next_auto_id();
     let mut recent = shared_recent(ui.ctx()).unwrap_or_default();
-    let (edit, _) = color_button_response(ui, salt, rgb, &mut recent);
+    let (edit, _) = color_button_response(ui, salt, channel, value, &mut recent);
     ui.ctx().data_mut(|d| d.insert_temp(recent_id(), recent));
     edit
 }
@@ -240,7 +334,7 @@ pub fn swatch_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> Edit {
 pub fn swatch_linear(ui: &mut Ui, rgb: &mut [f32; 3]) -> Response {
     let salt = ui.next_auto_id();
     let mut recent = shared_recent(ui.ctx()).unwrap_or_default();
-    let (edit, mut response) = color_button_response(ui, salt, rgb, &mut recent);
+    let (edit, mut response) = color_button_response(ui, salt, ChannelKind::BaseColor, rgb, &mut recent);
     ui.ctx().data_mut(|d| d.insert_temp(recent_id(), recent));
     if edit.changed {
         response.mark_changed();
@@ -270,10 +364,12 @@ pub fn swatch_color32(ui: &mut Ui, c: &mut Color32) -> Response {
     response
 }
 
-/// The 3D view's rect this frame, set while a pick is waiting: it answers clicks on the model
-/// itself (the material's colour), everywhere else [`screen_pick`] reads the window.
+/// A view that answers picks itself this frame (the 3D view on the model, the 2D view on the
+/// texture: the material's value, like the Eyedropper tool); everywhere else [`screen_pick`]
+/// reads the window. Set while a pick is waiting, unless the user chose to always read the
+/// screen (Settings > General > Colour picker).
 pub fn set_model_rect(ctx: &egui::Context, rect: Rect) {
-    ctx.data_mut(|d| d.insert_temp(model_rect_id(), rect));
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(model_rect_id()).push(rect));
 }
 
 fn model_rect_id() -> Id {
@@ -306,9 +402,9 @@ pub fn screenshot_colour(image: &egui::ColorImage, pos: Pos2, pixels_per_point: 
 /// status line when a colour was picked.
 pub fn screen_pick(ctx: &egui::Context) -> Option<&'static str> {
     let model = ctx.data_mut(|d| {
-        let rect = d.get_temp::<Rect>(model_rect_id());
-        d.remove::<Rect>(model_rect_id());
-        rect
+        let rects = d.get_temp::<Vec<Rect>>(model_rect_id()).unwrap_or_default();
+        d.remove::<Vec<Rect>>(model_rect_id());
+        rects
     });
     if pick_target(ctx).is_none() {
         ctx.data_mut(|d| d.remove::<Pos2>(pending_id()));
@@ -336,8 +432,8 @@ pub fn screen_pick(ctx: &egui::Context) -> Option<&'static str> {
         cancel_pick(ctx);
         return None;
     }
-    // Over the 3D view, the view answers with the material's colour.
-    if ctx.pointer_hover_pos().is_some_and(|p| model.is_some_and(|r| r.contains(p))) {
+    // Over the 3D or 2D view, the view answers with the material's value.
+    if ctx.pointer_hover_pos().is_some_and(|p| model.iter().any(|r| r.contains(p))) {
         return None;
     }
     let screen = ctx.content_rect();
@@ -356,23 +452,23 @@ pub fn screen_pick(ctx: &egui::Context) -> Option<&'static str> {
 }
 
 /// [`color_button`] with the swatch's response.
-fn color_button_response(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, rgb: &mut [f32; 3], recent: &mut Vec<[f32; 3]>) -> (Edit, Response) {
+fn color_button_response(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, channel: ChannelKind, rgb: &mut [f32; 3], recent: &mut Vec<[f32; 3]>) -> (Edit, Response) {
     let id = ui.make_persistent_id(("color_picker", id_salt));
     let width = ui.available_width().clamp(44.0, 120.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, CONTROL_H), Sense::hover());
     let response = ui.interact(rect, id, Sense::click());
-    paint_swatch(ui, rect, *rgb, response.hovered());
-    let response = response.on_hover_text(format!("{} · click to pick a colour", format_hex(to_u8(linear3_to_srgb(*rgb))))).on_hover_cursor(egui::CursorIcon::PointingHand);
+    paint_swatch(ui, rect, to_linear(channel, *rgb), response.hovered());
+    let response = response.on_hover_text(format!("{} · click to pick a colour", format_hex(to_u8(to_display(channel, *rgb))))).on_hover_cursor(egui::CursorIcon::PointingHand);
 
     let state_id = id.with("state");
-    let mut st = ui.data_mut(|d| d.get_temp::<PickerState>(state_id)).unwrap_or_else(|| PickerState::new(*rgb));
+    let mut st = ui.data_mut(|d| d.get_temp::<PickerState>(state_id)).filter(|st| st.channel == channel).unwrap_or_else(|| PickerState::new(*rgb, channel));
     let mut edit = Edit::default();
-    // A colour picked on the model for this button (the picker's eyedropper).
-    if let Some(picked) = ui.data_mut(|d| d.remove_temp::<[f32; 3]>(id.with("picked"))) {
+    // A colour picked for this button (the picker's eyedropper).
+    if let Some(picked) = ui.data_mut(|d| d.remove_temp::<Picked>(id.with("picked"))).map(|p| p.value(channel)) {
         if !same(*rgb, picked) {
             *rgb = picked;
             edit.changed = true;
-            push_recent(recent, picked);
+            push_recent(recent, to_linear(channel, picked));
         }
         edit.done = true;
     }
@@ -380,7 +476,7 @@ fn color_button_response(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             if !st.open {
-                st = PickerState::new(*rgb);
+                st = PickerState::new(*rgb, channel);
                 st.open = true;
             }
             edit = picker_body(ui, id, rgb, &mut st, recent);
@@ -389,7 +485,7 @@ fn color_button_response(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::
         // Closed: remember the colour if it was changed.
         st.open = false;
         if !same(st.old, *rgb) {
-            push_recent(recent, *rgb);
+            push_recent(recent, to_linear(channel, *rgb));
         }
         edit.done = true;
     }
@@ -402,10 +498,10 @@ fn color_button_response(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::
 pub fn inline_picker(ui: &mut Ui, id_salt: impl std::hash::Hash + std::fmt::Debug, rgb: &mut [f32; 3], recent: &mut Vec<[f32; 3]>) -> Edit {
     let id = ui.make_persistent_id(("color_picker_inline", id_salt));
     let state_id = id.with("state");
-    let mut st = ui.data_mut(|d| d.get_temp::<PickerState>(state_id)).unwrap_or_else(|| PickerState::new(*rgb));
+    let mut st = ui.data_mut(|d| d.get_temp::<PickerState>(state_id)).unwrap_or_else(|| PickerState::new(*rgb, ChannelKind::BaseColor));
     st.open = true;
     let mut edit = Edit::default();
-    if let Some(picked) = ui.data_mut(|d| d.remove_temp::<[f32; 3]>(id.with("picked"))) {
+    if let Some(picked) = ui.data_mut(|d| d.remove_temp::<Picked>(id.with("picked"))).map(|p| p.value(ChannelKind::BaseColor)) {
         if !same(*rgb, picked) {
             *rgb = picked;
             edit.changed = true;
@@ -434,17 +530,18 @@ fn picker_body(ui: &mut Ui, id: Id, rgb: &mut [f32; 3], st: &mut PickerState, re
     ui.spacing_mut().item_spacing.y = theme::SP_S;
     // Changed elsewhere (undo, eyedropper) while open: follow it.
     if !same(*rgb, st.synced) {
-        st.hsv = hsv_keeping(linear3_to_srgb(*rgb), st.hsv);
+        st.hsv = hsv_keeping(to_display(st.channel, *rgb), st.hsv);
         st.synced = *rgb;
     }
+    let channel = st.channel;
     let mut t = Target { value: rgb, st, changed: false };
     let mut done = false;
 
     done |= wheel(ui, &mut t);
     old_new(ui, &mut t);
     // Painter's eyedropper beside the colour: the next click picks a colour.
-    if ui.button(format!("{}  Pick a colour", crate::icons::CROSSHAIR)).on_hover_text("Then click anywhere in SubCraft: on the model, its material's base colour; anywhere else (2D view, panels, swatches, thumbnails, images), the colour shown there. Esc cancels").clicked() {
-        ui.ctx().data_mut(|d| d.insert_temp(pick_target_id(), id));
+    if ui.button(format!("{}  Pick a colour", crate::icons::CROSSHAIR)).on_hover_text(format!("Then click anywhere in SubCraft: on the model or in the 2D view, the material's {} (the value the Eyedropper tool takes); anywhere else (panels, swatches, thumbnails, images), the colour shown there. Esc cancels", channel.display_name())).clicked() {
+        request_pick(ui.ctx(), id, channel);
         ui.close();
     }
     done |= hex_field(ui, id, &mut t);
@@ -491,7 +588,7 @@ fn picker_body(ui: &mut Ui, id: Id, rgb: &mut [f32; 3], st: &mut PickerState, re
             for &c in recent.iter() {
                 let (rect, r) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
                 paint_swatch(ui, rect, c, r.hovered());
-                if r.on_hover_text(format_hex(to_u8(linear3_to_srgb(c)))).clicked() {
+                if r.on_hover_text(format_hex(to_u8(to_display(t.st.channel, from_linear(t.st.channel, c))))).clicked() {
                     t.set_linear(c);
                     done = true;
                 }
@@ -605,17 +702,17 @@ fn old_new(ui: &mut Ui, t: &mut Target<'_>) {
     let old = ui.interact(left, ui.id().with("old_swatch"), Sense::click());
     let painter = ui.painter();
     let r = theme::radius();
-    painter.rect_filled(left, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, swatch_color(t.st.old));
-    painter.rect_filled(right, CornerRadius { nw: 0, sw: 0, ne: r, se: r }, swatch_color(*t.value));
+    painter.rect_filled(left, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, swatch_color(to_linear(t.st.channel, t.st.old)));
+    painter.rect_filled(right, CornerRadius { nw: 0, sw: 0, ne: r, se: r }, swatch_color(to_linear(t.st.channel, *t.value)));
     painter.rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, BORDER_STRONG()), egui::StrokeKind::Inside);
     for (half, text) in [(left, "Old"), (right, "New")] {
-        let lum = rgb_to_hsv(linear3_to_srgb(if text == "Old" { t.st.old } else { *t.value }))[2];
+        let lum = rgb_to_hsv(linear3_to_srgb(to_linear(t.st.channel, if text == "Old" { t.st.old } else { *t.value })))[2];
         let fg = if lum > 0.6 { Color32::from_black_alpha(170) } else { Color32::from_white_alpha(200) };
         painter.text(half.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, text, theme::font(10.5), fg);
     }
     if old.on_hover_text("Click to go back to this colour").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
         let c = t.st.old;
-        t.set_linear(c);
+        t.set_value(c);
     }
 }
 
@@ -675,7 +772,7 @@ mod screen_pick_tests {
         ctx.data_mut(|d| d.insert_temp(pick_target_id(), target));
         deliver_pick(&ctx, [0.25, 0.5, 0.75]);
         assert!(pick_target(&ctx).is_none(), "the pick ends");
-        assert_eq!(ctx.data(|d| d.get_temp::<[f32; 3]>(target.with("picked"))), Some([0.25, 0.5, 0.75]));
+        assert_eq!(ctx.data(|d| d.get_temp::<Picked>(target.with("picked"))), Some(Picked::Linear([0.25, 0.5, 0.75])));
         // Recent colours are shared through the context.
         share_recent(&ctx, &[[1.0, 0.0, 0.0]]);
         assert_eq!(shared_recent(&ctx), Some(vec![[1.0, 0.0, 0.0]]));
@@ -692,15 +789,88 @@ mod tests {
         let button = Id::new("some colour");
         assert_eq!(pick_target(&ctx), None);
         deliver_pick(&ctx, [1.0, 0.0, 0.0]);
-        assert_eq!(ctx.data(|d| d.get_temp::<[f32; 3]>(button.with("picked"))), None, "no request, nothing delivered");
+        assert_eq!(ctx.data(|d| d.get_temp::<Picked>(button.with("picked"))), None, "no request, nothing delivered");
         ctx.data_mut(|d| d.insert_temp(pick_target_id(), button));
         assert_eq!(pick_target(&ctx), Some(button));
-        deliver_pick(&ctx, [0.2, 0.4, 0.6]);
+        deliver_value(&ctx, [0.2, 0.4, 0.6]);
         assert_eq!(pick_target(&ctx), None, "the request ends");
-        assert_eq!(ctx.data(|d| d.get_temp::<[f32; 3]>(button.with("picked"))), Some([0.2, 0.4, 0.6]));
+        assert_eq!(ctx.data(|d| d.get_temp::<Picked>(button.with("picked"))), Some(Picked::Value([0.2, 0.4, 0.6])));
         ctx.data_mut(|d| d.insert_temp(pick_target_id(), button));
         cancel_pick(&ctx);
         assert_eq!(pick_target(&ctx), None);
+    }
+
+    /// Issue #804: the flat normal (0.5, 0.5, 1.0) read 188, 188, 255 because the swatch treated it
+    /// as a linear colour. A data channel shows its stored numbers.
+    #[test]
+    fn a_normal_swatch_shows_its_stored_numbers() {
+        let flat = [0.5, 0.5, 1.0];
+        assert_eq!(to_u8(to_display(ChannelKind::Normal, flat)), [128, 128, 255]);
+        assert_eq!(format_hex(to_u8(to_display(ChannelKind::Normal, flat))), "#8080FF");
+        assert_eq!(to_u8(to_display(ChannelKind::CoatNormal, flat)), [128, 128, 255]);
+        // What the picker's sliders and hex field show (they go through HSV).
+        let st = PickerState::new(flat, ChannelKind::Normal);
+        assert_eq!(to_u8(hsv_to_rgb(st.hsv)), [128, 128, 255]);
+        // Typing #8080FF stores the numbers as they are.
+        assert_eq!(from_display(ChannelKind::Normal, from_u8([128, 128, 255])), [128.0 / 255.0, 128.0 / 255.0, 1.0]);
+        // Colours are unchanged: sRGB numbers for a linear value.
+        let grey = srgb3_to_linear([0.5, 0.5, 0.5]);
+        assert_eq!(to_u8(to_display(ChannelKind::BaseColor, grey)), [128, 128, 128]);
+        assert_eq!(to_u8(to_display(ChannelKind::BaseColor, flat)), [188, 188, 255], "the old (wrong) reading of a normal");
+        // The swatch shows a normal as the colour of its texel, as a normal map image does.
+        assert_eq!(to_u8(linear3_to_srgb(to_linear(ChannelKind::Normal, flat))), [128, 128, 255]);
+    }
+
+    #[test]
+    fn picks_arrive_in_the_swatch_numbers() {
+        // A value sampled from the material is the swatch's own value, whatever the channel.
+        assert_eq!(Picked::Value([0.5, 0.5, 1.0]).value(ChannelKind::Normal), [0.5, 0.5, 1.0]);
+        assert_eq!(Picked::Value([0.2, 0.3, 0.4]).value(ChannelKind::BaseColor), [0.2, 0.3, 0.4]);
+        // A colour read from the screen is linear: a normal swatch takes its 8-bit numbers.
+        let screen = srgb3_to_linear(from_u8([128, 128, 255]));
+        assert_eq!(to_u8(Picked::Linear(screen).value(ChannelKind::Normal)), [128, 128, 255]);
+        assert_eq!(Picked::Linear(screen).value(ChannelKind::BaseColor), screen);
+    }
+
+    #[test]
+    fn a_pick_request_names_the_channel_to_sample() {
+        let ctx = egui::Context::default();
+        assert_eq!(pick_channel(&ctx), ChannelKind::BaseColor, "plain swatches sample the base colour");
+        let button = Id::new("normal swatch");
+        request_pick(&ctx, button, ChannelKind::Normal);
+        assert_eq!((pick_target(&ctx), pick_channel(&ctx)), (Some(button), ChannelKind::Normal));
+        deliver_value(&ctx, [0.5, 0.5, 1.0]);
+        assert_eq!(ctx.data(|d| d.get_temp::<Picked>(button.with("picked"))), Some(Picked::Value([0.5, 0.5, 1.0])));
+    }
+
+    /// A Normal swatch renders, keeps the flat normal untouched and takes a value picked on the
+    /// model as is (no colour conversion), adding it to the recent colours as the colour it shows.
+    #[test]
+    fn a_normal_swatch_takes_a_picked_value_unchanged() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut value = [0.5, 0.5, 1.0];
+        let mut recent = Vec::new();
+        let mut button = Id::NULL;
+        let run = |value: &mut [f32; 3], recent: &mut Vec<[f32; 3]>, button: &mut Id| {
+            let mut edit = Edit::default();
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                *button = ui.make_persistent_id(("color_picker", "n"));
+                edit = channel_button(ui, "n", ChannelKind::Normal, value, recent);
+            });
+            out.textures_delta.clear();
+            edit
+        };
+        let edit = run(&mut value, &mut recent, &mut button);
+        assert!(!edit.changed);
+        assert_eq!(value, [0.5, 0.5, 1.0]);
+        request_pick(&ctx, button, ChannelKind::Normal);
+        deliver_value(&ctx, [0.25, 0.75, 1.0]);
+        let edit = run(&mut value, &mut recent, &mut button);
+        assert!(edit.changed && edit.done);
+        assert_eq!(value, [0.25, 0.75, 1.0], "the sampled normal, unconverted");
+        assert_eq!(recent.len(), 1);
+        assert_eq!(to_u8(linear3_to_srgb(recent[0])), to_u8([0.25, 0.75, 1.0]), "recent shows the texel's colour");
     }
 
     #[test]
@@ -788,7 +958,7 @@ mod tests {
     fn picker_renders_and_follows_external_changes() {
         let ctx = egui::Context::default();
         let mut rgb = [0.2, 0.4, 0.6];
-        let mut st = PickerState::new(rgb);
+        let mut st = PickerState::new(rgb, ChannelKind::BaseColor);
         st.open = true;
         let mut recent = vec![[1.0, 0.0, 0.0]];
         for _ in 0..2 {

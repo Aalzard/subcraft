@@ -831,6 +831,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Cache folder", "캐시 폴더"),
     ("Choose…", "선택…"),
     ("Default UV scale for materials", "머티리얼 기본 UV 배율"),
+    ("Colour picker reads the screen in the 3D and 2D views", "색상 선택기가 3D 및 2D 뷰에서 화면 색상을 읽음"),
+    ("Off: a colour picker's Pick a colour button takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings", "끄기: 색상 선택기의 색상 선택 버튼이 모델과 2D 뷰에서 머티리얼 자체의 값을 가져옵니다(스포이트 도구와 같은 값). 켜기: 조명과 표시 설정이 적용된, 그곳에 보이는 색상을 가져옵니다"),
     ("Inverse direction", "방향 반전"),
     ("Zoom axis", "줌 축"),
     ("Which way a zoom drag (Alt+RMB) moves the camera: Vertical, down zooms out; Horizontal, right zooms in.", "줌 드래그(Alt+우클릭)가 카메라를 움직이는 방향: 세로는 아래로 끌면 축소, 가로는 오른쪽으로 끌면 확대."),

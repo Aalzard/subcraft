@@ -48,8 +48,9 @@ fn quiet_value_field(ui: &mut Ui) {
 /// a slider for scalars (Height is signed).
 pub fn channel_value(ui: &mut Ui, kind: ChannelKind, v: &mut ChannelValue) -> Edit {
     if kind.components() == 3 {
-        // SubCraft's picker (with the eyedropper), on the linear value.
-        crate::color_picker::swatch_edit(ui, &mut v.0)
+        // SubCraft's picker (with the eyedropper): a colour's linear value, a normal's stored
+        // numbers (128, 128, 255 for the flat normal, issue #804).
+        crate::color_picker::channel_swatch(ui, kind, &mut v.0)
     } else {
         let range = if kind.is_signed() { -1.0..=1.0 } else { 0.0..=1.0 };
         let mut x = v.0[0];

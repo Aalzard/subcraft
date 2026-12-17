@@ -92,6 +92,23 @@ fn the_colour_eyedropper_reads_the_base_colour_under_the_cursor() {
     assert_eq!(s.sample_colour_at(&cam, Vec2::new(2.0, 2.0)), None, "off the model");
 }
 
+/// Issue #804: a Normal swatch's "Pick a colour" got the base colour; it reads the channel it
+/// edits, the same value the Eyedropper tool puts in the brush.
+#[test]
+fn the_swatch_eyedropper_reads_its_own_channel_like_the_eyedropper_tool() {
+    let mut s = Session::new(primitives::cube(2.0), 64);
+    let cam = Camera::perspective(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, Vec3::Y, 40.0, 0.1, 100.0, [512, 512]);
+    let on = cam.project(Vec3::new(0.2, 0.2, 1.0)).unwrap().truncate();
+    let normal = s.sample_channel_at(&cam, on, ChannelKind::Normal).expect("the model is under the cursor");
+    assert_eq!(normal, [0.5, 0.5, 1.0], "the flat normal as stored (128, 128, 255), not the base colour");
+    assert_ne!(Some(normal), s.sample_colour_at(&cam, on));
+    // The Eyedropper tool with a brush painting normals takes the same value.
+    s.brush.material.channels.entry(ChannelKind::Normal).or_insert(subcraft_paint::BrushChannel { enabled: true, value: subcraft_core::ChannelValue::rgb(0.0, 0.0, 0.0) }).enabled = true;
+    assert!(s.sample_surface(&cam, on, false));
+    assert_eq!(s.brush.material.channels[&ChannelKind::Normal].value.0, normal);
+    assert_eq!(s.sample_channel_at(&cam, on, ChannelKind::BaseColor), s.sample_colour_at(&cam, on));
+}
+
 #[test]
 fn a_fill_box_counts_what_it_would_fill_without_filling() {
     let s = Session::new(primitives::cube(2.0), 64);

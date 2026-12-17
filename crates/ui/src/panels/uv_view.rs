@@ -384,8 +384,10 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     crate::pen::uv_input(state, ui, &response, frame);
     // The UV frame manipulator of a fill layer in UV projection takes presses on its handles.
     let uv_grab = !picking && !uv_editing && !stencil_edit && crate::uv_gizmo::input(state, ui, &response, frame);
-    // Picking parts for a geometry mask owns the clicks; otherwise the ID eyedropper, then tools.
-    let id_eyedropper = !picking && !uv_editing && id_pick_input(state, ui, &response, frame, ts_id);
+    // Picking parts for a geometry mask owns the clicks; otherwise a colour picker waiting for a
+    // colour, the ID eyedropper, then tools.
+    let colour_pick = !picking && !uv_editing && colour_pick_input(state, ui, &response, rect, frame, ts_id);
+    let id_eyedropper = !picking && !uv_editing && !colour_pick && id_pick_input(state, ui, &response, frame, ts_id);
     if uv_editing {
         crate::uv_edit::input(state, ui, &response, frame);
     } else if picking {
@@ -394,7 +396,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
             state.session.set_new_mask_kind(subcraft_core::PartKind::UvIsland);
         }
         parts_input(state, ui, &response, frame);
-    } else if !id_eyedropper && !stencil_edit && !uv_grab {
+    } else if !colour_pick && !id_eyedropper && !stencil_edit && !uv_grab {
         paint_input(state, ui, &response, frame, resolution, ts_id, view, lmb_adjust);
     }
     let painter = ui.painter_at(rect);
@@ -764,6 +766,38 @@ fn brush_controls(state: &mut UiState, ui: &mut Ui) {
     if options != original_options && let Err(e) = state.session.execute(subcraft_app::Command::SetStrokeOptions(options)) {
         state.set_status(e.to_string(), now);
     }
+}
+
+/// A colour picker's "Pick a colour" in the 2D view: a click on the texture answers it with the
+/// material's value of the swatch's channel at that UV, the value the Eyedropper tool takes, not
+/// the colour drawn on screen (issue #804). Returns whether a pick is waiting (no tool then).
+/// With Settings > General "Colour picker reads the screen" on, the window-wide pick reads the
+/// screen here instead.
+fn colour_pick_input(state: &mut UiState, ui: &Ui, response: &egui::Response, rect: Rect, image: Frame, ts_id: subcraft_core::TextureSetId) -> bool {
+    if crate::color_picker::pick_target(ui.ctx()).is_none() || state.recovery.prefs.picker_reads_screen {
+        return false;
+    }
+    crate::color_picker::set_model_rect(ui.ctx(), rect);
+    if !response.hovered() {
+        return true;
+    }
+    let now = ui.input(|i| i.time);
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        crate::color_picker::cancel_pick(ui.ctx());
+    } else if ui.input(|i| i.pointer.primary_pressed()) && let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+        let channel = crate::color_picker::pick_channel(ui.ctx());
+        match image.contains(p) {
+            true => match state.session.sample_uv(ts_id, image.to_uv(p), channel) {
+                Some(v) => {
+                    crate::color_picker::deliver_value(ui.ctx(), v.0);
+                    state.set_status("Picked the colour from the texture", now);
+                }
+                None => state.set_status(format!("This texture set has no {} channel to pick from", channel.display_name()), now),
+            },
+            false => state.set_status("Click the texture to pick a colour (Esc cancels)", now),
+        }
+    }
+    true
 }
 
 /// The ID eyedroppers in the 2D view (an ID Color mask's, or the ID color editor's): a click picks
