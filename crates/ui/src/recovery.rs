@@ -132,6 +132,10 @@ pub struct Preferences {
     /// Last brush colours picked (linear RGB, newest first, at most
     /// [`crate::color_picker::MAX_RECENT`]).
     pub recent_colors: Vec<[f32; 3]>,
+    /// The colour pickers' "Pick a colour" reads the colour shown on screen in the 3D and 2D
+    /// views too (lit, as displayed) instead of the material's own value, which is what the
+    /// Eyedropper tool takes (issue #804). Off by default.
+    pub picker_reads_screen: bool,
     /// The 85% default has been applied (settings saved before it were on 95%; they load
     /// with this false).
     #[serde(default)]
@@ -210,6 +214,7 @@ impl Default for Preferences {
             theme: Default::default(),
             accent_color: None,
             recent_colors: Vec::new(),
+            picker_reads_screen: false,
             ui_size_85: true,
             community: Default::default(),
         }
@@ -681,6 +686,8 @@ fn general_view_settings(ui: &mut egui::Ui, p: &mut Preferences) {
             .on_hover_text(tr("UV tiling given to new fill layers"));
         crate::reset_row::reset(ui, &l, &r, &mut p.default_uv_scale, &PREF_DEFAULTS.default_uv_scale);
     });
+    pref_check(ui, &mut p.picker_reads_screen, PREF_DEFAULTS.picker_reads_screen, tr("Colour picker reads the screen in the 3D and 2D views"))
+        .on_hover_text(tr("Off: \"Pick a colour\" in a colour picker takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings, like a screen colour picker"));
     ui.add_space(6.0);
     ui.label(RichText::new(tr("Temporary files")).font(theme::font_strong(12.5)));
     let shown = subcraft_app::recovery::cache_dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("unavailable").to_string());
@@ -827,12 +834,14 @@ mod tests {
         assert_eq!((d.background_top, d.background_bottom), (DEFAULT_BACKGROUND, DEFAULT_BACKGROUND));
         assert_eq!(subcraft_render::ViewParams::new(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY).background, DEFAULT_BACKGROUND, "same plain background as the renderer's default");
         assert!(d.viewport.axis_indicator && d.default_uv_scale == 1.0 && d.cache_dir.is_empty());
+        assert!(!d.picker_reads_screen, "the colour picker samples the material like the Eyedropper tool (issue #804)");
         let mut p = d.clone();
         p.camera_speed.wheel_invert = true;
         p.background_top = [0.2, 0.3, 0.4];
         p.viewport.axis_indicator = false;
         p.default_uv_scale = 4.0;
         p.cache_dir = "D:/cache".into();
+        p.picker_reads_screen = true;
         assert_eq!(Preferences::from_json_lenient(&serde_json::to_string(&p).unwrap()), p);
         let old = Preferences::from_json_lenient(r#"{"ui_size_percent":100}"#);
         assert_eq!((old.camera_speed, old.background_top, old.viewport.axis_indicator), (d.camera_speed, d.background_top, true), "older files get the defaults");
