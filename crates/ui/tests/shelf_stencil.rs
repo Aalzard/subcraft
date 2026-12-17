@@ -103,3 +103,30 @@ fn an_alpha_dropped_on_the_stencil_block_becomes_the_stencil() {
     let st = s.session.brush.stencil.clone().expect("the dropped alpha is the stencil");
     assert!(std::sync::Arc::ptr_eq(&st.bitmap, s.library.alphas[i].bitmap.as_ref().unwrap()));
 }
+
+/// Discord report: after "Use as stencil" there was no visible way to take the stencil off. The
+/// Stencil block's header says it is on and clears it, even while the block is closed.
+#[test]
+fn the_stencil_header_shows_it_is_on_and_clears_it_while_closed() {
+    let mut s = state();
+    let ctx = egui::Context::default();
+    subcraft_ui::theme::apply(&ctx);
+    let mut out = frame(&mut s, &ctx, vec![]);
+    assert!(text_pos(&out, "Choose image…").is_none(), "the Stencil block starts closed");
+    assert!(text_pos(&out, "On").is_none() && text_pos(&out, subcraft_ui::icons::X).is_none(), "no badge without a stencil");
+
+    let i = s.library.alphas.iter().position(|a| a.bitmap.is_some()).unwrap();
+    shelf::use_as_stencil(&mut s, ShelfDrag::Alpha(i)).unwrap();
+    for _ in 0..3 {
+        out = frame(&mut s, &ctx, vec![]);
+    }
+    assert!(text_pos(&out, "On").is_some(), "the closed header says the stencil is on");
+    let x = text_pos(&out, subcraft_ui::icons::X).expect("a Clear stencil button in the closed header");
+    frame(&mut s, &ctx, vec![egui::Event::PointerMoved(x), button(x, true)]);
+    frame(&mut s, &ctx, vec![button(x, false)]);
+    assert!(s.session.brush.stencil.is_none(), "cleared");
+    assert!(text_pos(&out, "Choose image…").is_none(), "the click did not open the block");
+    let out = frame(&mut s, &ctx, vec![]);
+    assert!(text_pos(&out, "On").is_none(), "the badge goes with the stencil");
+    assert!(s.status.as_ref().is_some_and(|(m, _)| m.contains("Stencil removed")));
+}

@@ -495,6 +495,8 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         }
     }
     crate::viewport::draw_stencil(state, ui, &painter, rect, viewport);
+    let now = ui.input(|i| i.time);
+    crate::viewport::stencil_badge(state, ui, rect.right_top() + egui::vec2(-10.0, 10.0), stencil_edit, now);
     if let Some(p) = response.hover_pos() {
         if matches!(state.tool, Tool::Brush | Tool::Eraser | Tool::Clone | Tool::Smudge) && paints {
             let mesh = &state.session.scene().mesh;

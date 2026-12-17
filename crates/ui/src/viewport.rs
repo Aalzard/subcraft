@@ -1137,15 +1137,6 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
     }
     draw_projection_preview(state, ui, &painter, rect);
     draw_stencil(state, ui, &painter, rect, size);
-    // Reset button at the top right of the view while S is held.
-    if stencil_edit {
-        let transformed = state.session.brush.stencil.as_ref().is_some_and(|s| s.is_transformed());
-        let at = Rect::from_min_size(egui::pos2(rect.right() - 152.0, rect.top() + 10.0), egui::vec2(142.0, 26.0));
-        let button = ui.put(at, egui::Button::new(format!("{}  Reset stencil", crate::icons::UNDO)));
-        if button.on_hover_text("Stencil back to the center, upright, at its default size").clicked() && transformed {
-            reset_stencil(state);
-        }
-    }
     visualization_overlays(state, &painter, rect, bake_mode);
     if env_hover {
         painter.rect_stroke(rect.shrink(2.0), 0.0, egui::Stroke::new(2.0, theme::ACCENT()), egui::StrokeKind::Inside);
@@ -1218,6 +1209,10 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
         pill(&painter, grid_readout_anchor(rect, hint_plate), egui::Align2::LEFT_BOTTOM, &grid_unit_label(step), theme::OVERLAY_TEXT_FAINT);
     }
     let mut right = rect.right_top() + egui::vec2(-10.0, 10.0);
+    // A stencil masks every stroke until it is cleared: say so, with Clear (and Reset while S is held).
+    if !bake_mode && let Some(r) = stencil_badge(state, ui, right, stencil_edit, now) {
+        right.x = r.left() - 6.0;
+    }
     if state.tool != Tool::Pen && state.session.brush.options.has_symmetry() {
         let options = &state.session.brush.options;
         let mut axes: String = ["X", "Y", "Z"].iter().zip(options.symmetry).filter(|(_, on)| *on).map(|(a, _)| *a).collect();
@@ -1582,6 +1577,43 @@ pub fn reset_stencil(state: &mut UiState) {
         st.reset_transform();
         state.session.brush.stencil = Some(std::sync::Arc::new(st));
     }
+}
+
+/// Take the stencil off the brush (Clear stencil): strokes paint everywhere again.
+pub fn clear_stencil(state: &mut UiState, now: f64) {
+    if state.session.brush.stencil.take().is_some() {
+        state.session.brush.stencil_bypass = false;
+        state.set_status(crate::i18n::tr("Stencil removed: the brush paints everywhere again"), now);
+    }
+}
+
+/// Badge at the top right of the 3D and 2D views while a stencil masks the brush: "Stencil on"
+/// with a Clear stencil button, and Reset stencil while S is held (`editing`). The stencil stays
+/// on the brush across tools and strokes, so it must never be on without a visible way to take
+/// it off. `right_top` is the badge's top-right corner; returns the rect it covers.
+pub(crate) fn stencil_badge(state: &mut UiState, ui: &mut Ui, right_top: Pos2, editing: bool, now: f64) -> Option<Rect> {
+    use crate::i18n::tr;
+    let transformed = state.session.brush.stencil.as_ref()?.is_transformed();
+    let max = Rect::from_min_max(egui::pos2(right_top.x - 640.0, right_top.y), egui::pos2(right_top.x, right_top.y + 26.0));
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(max).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    row.spacing_mut().item_spacing.x = 4.0;
+    if row.button(format!("{}  {}", icons::X, tr("Clear stencil")))
+        .on_hover_text(tr("Take the stencil off the brush so it paints everywhere again"))
+        .clicked()
+    {
+        clear_stencil(state, now);
+    }
+    if editing && row.add_enabled(transformed, egui::Button::new(format!("{}  {}", icons::UNDO, tr("Reset stencil"))))
+        .on_hover_text(tr("Stencil back to the center, upright, at its default size"))
+        .clicked()
+    {
+        reset_stencil(state);
+    }
+    egui::Frame::new().fill(Color32::from_black_alpha(150)).inner_margin(egui::Margin::symmetric(8, 5)).show(&mut row, |ui| {
+        ui.add(egui::Label::new(egui::RichText::new(format!("{}  {}", icons::IMAGE, tr("Stencil on"))).font(theme::font(11.5)).color(ACCENT())).selectable(false))
+            .on_hover_text(tr("Paint goes only through the white of the stencil. Hold S and drag to place it, hold N to paint without it"));
+    });
+    Some(row.min_rect())
 }
 
 /// Alpha (0..=255) of the stencil overlay: its display opacity, or 0 while it is hidden.
@@ -2158,6 +2190,52 @@ pub(crate) fn draw_stencil(state: &mut UiState, ui: &Ui, painter: &egui::Painter
 
 #[cfg(test)]
 mod tests {
+    /// The 3D and 2D views' stencil badge: "Stencil on" with Clear stencil, Reset only while S is held.
+    #[test]
+    fn stencil_badge_shows_while_a_stencil_is_on_and_clear_takes_it_off() {
+        fn find(shapes: &[egui::epaint::ClippedShape], text: &str) -> Option<Pos2> {
+            fn walk(shape: &egui::epaint::Shape, text: &str) -> Option<Pos2> {
+                match shape {
+                    egui::epaint::Shape::Text(t) if t.galley.text().ends_with(text) => Some(t.pos + t.galley.size() * 0.5),
+                    egui::epaint::Shape::Vec(v) => v.iter().find_map(|s| walk(s, text)),
+                    _ => None,
+                }
+            }
+            shapes.iter().find_map(|s| walk(&s.shape, text))
+        }
+        let mut state = UiState::new(subcraft_app::Session::new(subcraft_mesh::primitives::cube(2.0), 64), None);
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let corner = egui::pos2(790.0, 10.0);
+        let mut frame = |state: &mut UiState, editing: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput { events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+            let mut badge = None;
+            let mut out = ctx.run_ui(input, |ui| badge = stencil_badge(state, ui, corner, editing, 1.0));
+            out.textures_delta.clear();
+            (badge, out.shapes)
+        };
+        let (badge, _) = frame(&mut state, false, vec![]);
+        assert!(badge.is_none(), "nothing without a stencil");
+
+        let bitmap = std::sync::Arc::new(subcraft_image::Bitmap::new_u8(4, 4, 1, vec![255; 16]));
+        state.session.brush.stencil = Some(std::sync::Arc::new(subcraft_paint::Stencil::new(bitmap)));
+        let (badge, shapes) = frame(&mut state, false, vec![]);
+        let badge = badge.expect("a badge while a stencil is on");
+        assert!(badge.right() <= corner.x + 0.5 && badge.top() >= corner.y - 0.5, "anchored at its top-right corner: {badge:?}");
+        assert!(find(&shapes, "Stencil on").is_some());
+        assert!(find(&shapes, "Reset stencil").is_none(), "Reset only while S is held");
+        let (_, shapes) = frame(&mut state, true, vec![]);
+        assert!(find(&shapes, "Reset stencil").is_some());
+
+        let clear = find(&shapes, "Clear stencil").expect("a Clear stencil button");
+        let press = |pressed| egui::Event::PointerButton { pos: clear, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut state, false, vec![egui::Event::PointerMoved(clear), press(true)]);
+        frame(&mut state, false, vec![press(false)]);
+        assert!(state.session.brush.stencil.is_none(), "Clear stencil takes it off the brush");
+        assert!(state.status.as_ref().is_some_and(|(m, _)| m.contains("Stencil removed")));
+        assert!(frame(&mut state, false, vec![]).0.is_none(), "and the badge goes");
+    }
+
     use super::*;
     use crate::state::BrushNotice;
 

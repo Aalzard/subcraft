@@ -1307,4 +1307,12 @@ pub static TABLE: &[(&str, &str)] = &[
     ("None (only Mine)", "無（僅顯示於 Mine）"),
     ("New category", "新類別"),
     ("Add", "新增"),
+    ("Clear stencil", "清除模板"),
+    ("Take the stencil off the brush so it paints everywhere again", "從筆刷移除模板，讓它再次可在任何地方繪製"),
+    ("Stencil removed: the brush paints everywhere again", "已移除模板：筆刷再次可在任何地方繪製"),
+    ("Reset stencil", "重設模板"),
+    ("Stencil back to the center, upright, at its default size", "將模板放回中央、轉正並恢復預設大小"),
+    ("Stencil on", "模板已啟用"),
+    ("Paint goes only through the white of the stencil. Hold S and drag to place it, hold N to paint without it", "顏料只會透過模板的白色部分。按住 S 並拖曳可擺放模板，按住 N 可不經模板繪製"),
+    ("On", "開啟"),
 ];
