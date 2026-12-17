@@ -687,7 +687,7 @@ fn general_view_settings(ui: &mut egui::Ui, p: &mut Preferences) {
         crate::reset_row::reset(ui, &l, &r, &mut p.default_uv_scale, &PREF_DEFAULTS.default_uv_scale);
     });
     pref_check(ui, &mut p.picker_reads_screen, PREF_DEFAULTS.picker_reads_screen, tr("Colour picker reads the screen in the 3D and 2D views"))
-        .on_hover_text(tr("Off: \"Pick a colour\" in a colour picker takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings, like a screen colour picker"));
+        .on_hover_text(tr("Off: a colour picker's Pick a colour button takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings"));
     ui.add_space(6.0);
     ui.label(RichText::new(tr("Temporary files")).font(theme::font_strong(12.5)));
     let shown = subcraft_app::recovery::cache_dir().map(|d| d.display().to_string()).unwrap_or_else(|| tr("unavailable").to_string());

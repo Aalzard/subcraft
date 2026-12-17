@@ -828,6 +828,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Cache folder", "快取資料夾"),
     ("Choose…", "選擇…"),
     ("Default UV scale for materials", "材質的預設 UV 縮放"),
+    ("Colour picker reads the screen in the 3D and 2D views", "顏色選取器在 3D 與 2D 檢視中讀取畫面顏色"),
+    ("Off: a colour picker's Pick a colour button takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings", "關閉：顏色選取器的「選取顏色」按鈕會在模型與 2D 檢視中取得材質本身的值，與滴管工具取得的值相同。開啟：取得該處顯示的顏色，包含光照與顯示設定"),
     ("Inverse direction", "反轉方向"),
     ("Zoom axis", "縮放軸向"),
     ("Which way a zoom drag (Alt+RMB) moves the camera: Vertical, down zooms out; Horizontal, right zooms in.", "縮放拖曳（Alt+右鍵）移動攝影機的方向：垂直時向下拉為拉遠；水平時向右拉為拉近。"),
