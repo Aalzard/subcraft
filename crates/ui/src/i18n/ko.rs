@@ -1307,4 +1307,12 @@ pub static TABLE: &[(&str, &str)] = &[
     ("None (only Mine)", "없음 (Mine에만 표시)"),
     ("New category", "새 카테고리"),
     ("Add", "추가"),
+    ("Clear stencil", "스텐실 지우기"),
+    ("Take the stencil off the brush so it paints everywhere again", "브러시에서 스텐실을 제거해 다시 모든 곳에 칠합니다"),
+    ("Stencil removed: the brush paints everywhere again", "스텐실 제거됨: 브러시가 다시 모든 곳에 칠합니다"),
+    ("Reset stencil", "스텐실 초기화"),
+    ("Stencil back to the center, upright, at its default size", "스텐실을 중앙에 똑바로, 기본 크기로 되돌립니다"),
+    ("Stencil on", "스텐실 켜짐"),
+    ("Paint goes only through the white of the stencil. Hold S and drag to place it, hold N to paint without it", "스텐실의 흰색 부분으로만 칠해집니다. S를 누른 채 드래그해 배치하고, N을 누르고 있으면 스텐실 없이 칠합니다"),
+    ("On", "켜짐"),
 ];

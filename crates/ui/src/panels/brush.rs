@@ -5,7 +5,7 @@ use subcraft_app::brush_preset::PresetKind;
 use subcraft_paint::{Alignment, PaintTarget};
 
 use crate::state::{Tool, UiState};
-use crate::widgets::{check_row_reset, hint, panel, prop_row, prop_row_reset, section, segmented, segmented_response, slider_row_reset};
+use crate::widgets::{check_row_reset, hint, panel, prop_row, prop_row_reset, section, section_with, segmented, segmented_response, slider_row_reset};
 
 /// Id of the panel background that takes the right-click of the tool Properties.
 pub fn properties_menu_id() -> egui::Id {
@@ -182,15 +182,24 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                 slider_row_reset(ui, "Roundness", &mut s.roundness, d.roundness, |v| egui::Slider::new(v, 0.05..=1.0));
             });
 
-            section(ui, "stencil", "Stencil", false, |ui| {
+            // While a stencil is on, the header says so and can clear it even when the block is closed.
+            let stencil_on = state.session.brush.stencil.is_some();
+            let mut clear_header = false;
+            let mut clear = false;
+            section_with(ui, "stencil", "Stencil", false, |ui| {
+                if stencil_on {
+                    clear_header = crate::widgets::icon_button(ui, crate::icons::X, crate::i18n::tr("Clear stencil")).clicked();
+                    ui.label(egui::RichText::new(crate::i18n::tr("On")).font(crate::theme::font_strong(11.0)).color(crate::theme::ACCENT()));
+                }
+            }, |ui| {
                 // Painter: an alpha or texture dragged from the shelf into the Stencil slot.
                 let slot = ui.scope(|ui| {
                 ui.horizontal(|ui| {
                     if ui.button(format!("{}  Choose image…", crate::icons::IMAGE)).clicked() {
                         crate::files::pick(ui.ctx(), crate::files::Purpose::Stencil, crate::files::IMAGES, false, None);
                     }
-                    if state.session.brush.stencil.is_some() && ui.button(format!("{}  Remove", crate::icons::X)).clicked() {
-                        state.session.brush.stencil = None;
+                    if state.session.brush.stencil.is_some() && ui.button(format!("{}  {}", crate::icons::X, crate::i18n::tr("Clear stencil"))).clicked() {
+                        clear = true;
                     }
                 });
                 if let Some(st) = state.session.brush.stencil.clone() {
@@ -248,6 +257,10 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                     use_as_stencil_with_status(state, *item, now);
                 }
             });
+            if clear || clear_header {
+                let now = ui.input(|i| i.time);
+                crate::viewport::clear_stencil(state, now);
+            }
 
             section(ui, "material", "Material", true, |ui| {
                 if state.session.brush.target.is_mask() {
