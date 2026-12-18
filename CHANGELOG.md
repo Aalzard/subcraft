@@ -3,6 +3,23 @@
 What changed in SubCraft, newest first. Download the latest build from the
 [Releases page](https://github.com/Aalzard/subcraft/releases/latest).
 
+## 0.8.3 - 2026-12-18
+
+Same project schema as 0.8.0 to 0.8.2 (21).
+
+### Added
+- Touchscreen gestures in the 3D and 2D views: one finger orbits, two fingers pan, pinch zooms and twist rotates. Settings > General > Touch input picks Camera only or Like a mouse, and Touch-friendly controls makes buttons bigger (issue #805).
+- Stencil: a "Stencil on" badge with Clear stencil in the 3D and 2D views, and On plus a clear button in the closed Stencil header.
+
+### Changed
+- Blender navigation scheme: a plain right mouse drag orbits as well as middle mouse (issue #806).
+- Colour picker: Normal swatches show their stored values (128, 128, 255), and "Pick a colour" samples the swatch's own channel like the Eyedropper tool, also in the 2D view. A new setting reads the screen colour instead (issue #804).
+
+### Fixed
+- Painted low-poly models no longer show thin unpainted lines along polygon edges in the 3D and 2D views (UV padding around islands).
+- Strokes no longer bleed through thin shells or layered geometry to the surface behind.
+- subcraft-mcp exits cleanly when its client goes away.
+
 ## 0.8.2 - 2026-12-15
 
 Same project schema as 0.8.0 and 0.8.1 (21). A layer with Lock alpha on opens in 0.8.1 with the lock off.

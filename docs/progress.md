@@ -1,6 +1,6 @@
 # SubCraft — implementation progress
 
-Last updated: 2026-12-15 (0.8.2 release: batch changelog and progress notes)
+Last updated: 2026-12-18 (0.8.3 release: batch changelog and progress notes)
 
 ## Decisions
 
@@ -6488,4 +6488,28 @@ and ignored by older readers.
   `app/tests/alpha_lock.rs` (coverage identical after strokes, undo), `alpha_lock_roundtrips_and_unlocked_layers_write_no_field`,
   `panel_scroll::a_middle_drag_over_a_panel_scrolls_and_a_middle_click_is_handed_on`. Main CI green at 62ff126.
 * Not checked by hand: middle-drag scrolling and Zoom axis on a real mouse on Windows.
+* Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
+
+## Release 0.8.3 (2026-12-18, branch `claude/project-thread-o5kjfr`)
+
+Batch update, as for 0.8.2: this entry lists what merged after the v0.8.2 tag (#807 to #811) and how each part
+was checked, taken from the PR descriptions. The user-facing list is the 0.8.3 section of `CHANGELOG.md`; release
+notes are `docs/release-notes-0.8.3.md`. Version bumped to 0.8.3 (workspace `Cargo.toml` + the 20 workspace
+entries in `Cargo.lock`). Project schema unchanged (21).
+
+* Merged: #807 (Blender scheme: plain RMB drag orbits, RMB click still opens Properties, issue #806), #808
+  (channel-aware colour picker, Normal swatch shows stored values, screen-read preference, issue #804), #809
+  (native touch gestures, Touch input and Touch-friendly settings, stricter paint visibility for thin shells,
+  subcraft-mcp orphan watchdog, issue #805), #810 (viewport DisplayPadding: UV padding around islands in the 3D
+  and 2D views), #811 ("Stencil on" badge and Clear stencil in the views and the closed Stencil header).
+* Checks from the PRs: `blender_mapping` asserts and a real-app Xvfb + xdotool drag run of both schemes;
+  `polygon_fill_box` Normal pick returns `[0.5, 0.5, 1.0]` and equals the Eyedropper, colour picker unit tests;
+  `touch::tests`, `fingers_on_the_3d_view_move_the_camera_and_only_like_a_mouse_paints`,
+  `a_layer_close_behind_another_is_hidden_from_every_angle` and `orthographic_planes_match_the_rasterized_depth`
+  (both fail on the old visibility test), `a_server_whose_parent_changed_is_an_orphan`, a real subcraft-mcp
+  SIGKILL-parent run; `display_padding_*` tests and `padded_uploads_keep_the_gutter_out_of_island_borders` (GPU on
+  lavapipe, padded border mip 1.0 vs 0.625), real-app coat model capture; stencil badge unit test and
+  `the_stencil_header_shows_it_is_on_and_clears_it_while_closed`. Main CI green at 33117e2.
+* Not checked on real hardware: touch gestures on a real touchscreen, the colour picker clicked through in the
+  real app.
 * Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
