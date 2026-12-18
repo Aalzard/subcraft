@@ -266,17 +266,7 @@ impl TextureSetGeometry {
                 covered
             })
             .collect();
-        let mut covered = vec![false; (res * res) as usize];
-        for (index, tile) in tiles.iter().enumerate() {
-            let (x0, y0) = (index as u32 % self.tiles_x * TILE_SIZE, index as u32 / self.tiles_x * TILE_SIZE);
-            for (i, &c) in tile.iter().enumerate() {
-                let (x, y) = (x0 + i as u32 % TILE_SIZE, y0 + i as u32 / TILE_SIZE);
-                if c && x < res && y < res {
-                    covered[(y * res + x) as usize] = true;
-                }
-            }
-        }
-        let padding = Arc::new(subcraft_image::dilate::DisplayPadding::new(res, res, &covered, Self::display_padding_radius(res)));
+        let padding = Arc::new(subcraft_image::dilate::DisplayPadding::from_tiles(res, res, &tiles, Self::display_padding_radius(res)));
         self.display_padding.get_or_init(|| padding).clone()
     }
 
