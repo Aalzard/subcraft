@@ -53,24 +53,51 @@ pub fn pen_pose() -> Option<subcraft_paint::PenPose> {
     guard.filter(|(_, at)| at.elapsed() <= POSE_LIFETIME).map(|(p, _)| p)
 }
 
-/// Windows Ink pointer ids the pen backend has seen (winit reports a pen as a touch whose id is
-/// the pointer id, and a first contact can come without pressure). Touch gestures
-/// (`crate::touch`) never take these.
-static PEN_POINTERS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+/// What a Windows pointer is (`GetPointerType`). winit turns EVERY `WM_POINTER*` message into a
+/// touch whose id is the pointer id, whatever the device: a pen, a finger, and also the mouse or
+/// a touchpad when something in the process switched on `EnableMouseInPointer` (issue #814: all
+/// three mouse buttons orbited as a one-finger touch and the brush never painted).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerKind {
+    Finger,
+    Pen,
+    /// A mouse or touchpad sent as pointer messages.
+    Mouse,
+}
 
-/// Remember that pointer `id` is a pen (called by the Windows backend).
-pub fn note_pen_pointer(id: u64) {
-    let mut ids = PEN_POINTERS.lock().unwrap_or_else(|e| e.into_inner());
-    if !ids.contains(&id) {
-        // A handful of pens at most; ids are stable per device.
-        if ids.len() >= 16 { ids.remove(0); }
-        ids.push(id);
+/// Windows pointer ids the backend has seen, with their kind (ids are stable per device).
+static POINTERS: Mutex<Vec<(u64, PointerKind)>> = Mutex::new(Vec::new());
+
+/// Whether a platform backend reports the kind of every pointer (the Windows window procedure
+/// is installed): then only a pointer it saw as a finger is a finger.
+static POINTER_KINDS_KNOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Remember that pointer `id` is a `kind` (called by the Windows backend for each pointer message).
+pub fn note_pointer(id: u64, kind: PointerKind) {
+    let mut ids = POINTERS.lock().unwrap_or_else(|e| e.into_inner());
+    match ids.iter_mut().find(|(i, _)| *i == id) {
+        Some(entry) => entry.1 = kind,
+        None => {
+            // A handful of devices at most; touch ids are reused once a finger lifts.
+            if ids.len() >= 32 { ids.remove(0); }
+            ids.push((id, kind));
+        }
     }
 }
 
-/// Whether touch contact `id` is a pen pointer the platform backend saw.
-pub fn is_pen_pointer(id: TouchId) -> bool {
-    PEN_POINTERS.lock().unwrap_or_else(|e| e.into_inner()).contains(&id.0)
+/// The kind of touch contact `id`, when the platform backend saw it.
+pub fn pointer_kind(id: TouchId) -> Option<PointerKind> {
+    POINTERS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(i, _)| *i == id.0).map(|(_, k)| *k)
+}
+
+/// See [`POINTER_KINDS_KNOWN`].
+pub fn pointer_kinds_known() -> bool {
+    POINTER_KINDS_KNOWN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn set_pointer_kinds_known() {
+    POINTER_KINDS_KNOWN.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Device id of the touch events this module produces. `pen_input::PenInputFixer` leaves them
@@ -126,6 +153,7 @@ impl Tablet {
             match windows::start(frame, ctx, queue.clone(), self.api) {
                 Ok(()) => {
                     log::info!(target: "subcraft::input", "Windows pen input active");
+                    set_pointer_kinds_known();
                     self.queue = Some(queue);
                 }
                 Err(e) => log::info!(target: "subcraft::input", "Windows pen input not available: {e}"),

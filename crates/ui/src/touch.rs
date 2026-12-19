@@ -12,8 +12,9 @@
 //!
 //! Fingers that land on panels, menus or a floating window stay a mouse (taps, sliders, scroll).
 //! A pen is never a finger: native tablet touches, contacts that report a force and Windows Ink
-//! pointers the pen backend saw ([`crate::tablet::is_pen_pointer`]) pass through untouched, so
-//! the pen paints. "Like a mouse" keeps the old behaviour (a finger clicks and paints).
+//! pointers pass through untouched, so the pen paints. On Windows only pointers the window
+//! procedure saw as `PT_TOUCH` are fingers ([`crate::tablet::pointer_kind`]); a mouse sent as
+//! pointer messages is never one (issue #814). "Like a mouse" keeps the old behaviour (a finger clicks and paints).
 
 use egui::{Event, LayerId, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, Vec2};
 use serde::{Deserialize, Serialize};
@@ -103,9 +104,24 @@ impl std::fmt::Debug for TouchNav {
     }
 }
 
-/// Whether a touch contact is a finger (not a pen).
+/// Whether a touch contact is a finger (not a pen, and not a mouse sent as pointer messages).
 pub fn is_finger(device: TouchDeviceId, id: TouchId, force: Option<f32>) -> bool {
-    device != crate::tablet::TABLET_DEVICE && force.is_none_or(|f| f <= 0.0) && !crate::tablet::is_pen_pointer(id)
+    finger_by(device, force, crate::tablet::pointer_kind(id), crate::tablet::pointer_kinds_known())
+}
+
+/// [`is_finger`] from what the platform backend knows: `kind` of this contact, and whether it
+/// reports the kind of every pointer (Windows). There only a contact it saw as a finger is one:
+/// winit makes a touch of every pointer message, the mouse's too when `EnableMouseInPointer` is
+/// on, and taking those for fingers turned every mouse button into an orbit (issue #814).
+fn finger_by(device: TouchDeviceId, force: Option<f32>, kind: Option<crate::tablet::PointerKind>, kinds_known: bool) -> bool {
+    use crate::tablet::PointerKind;
+    if device == crate::tablet::TABLET_DEVICE || force.is_some_and(|f| f > 0.0) {
+        return false;
+    }
+    match kind {
+        Some(k) => k == PointerKind::Finger,
+        None => !kinds_known,
+    }
 }
 
 /// Centre, spread (mean distance to the centre) and the angle from the first to the second finger.
@@ -365,6 +381,24 @@ mod tests {
         nav.filter(&mut ev, TouchMode::Mouse, &|_| Some(view_layer()));
         assert_eq!(ev.len(), 1, "Like a mouse leaves fingers alone");
         assert!(!nav.active());
+    }
+
+    /// Issue #814: on Windows winit makes a touch of every pointer message, so a mouse sent as
+    /// pointer messages (`EnableMouseInPointer`) or a pen whose message was not seen must never be
+    /// taken for a finger; only a contact the backend saw as `PT_TOUCH` is one.
+    #[test]
+    fn on_windows_only_touch_pointers_are_fingers() {
+        use crate::tablet::PointerKind;
+        let dev = TouchDeviceId(7);
+        assert!(finger_by(dev, None, Some(PointerKind::Finger), true));
+        assert!(!finger_by(dev, None, Some(PointerKind::Mouse), true), "a mouse is not a finger");
+        assert!(!finger_by(dev, None, Some(PointerKind::Pen), true), "a pen without pressure yet");
+        assert!(!finger_by(dev, None, None, true), "a pointer the backend never saw");
+        assert!(!finger_by(dev, Some(0.5), Some(PointerKind::Finger), true), "pressure means a pen");
+        // Without a backend that reports kinds (Linux, macOS), a contact without force is a finger.
+        assert!(finger_by(dev, None, None, false));
+        assert!(!finger_by(dev, Some(0.5), None, false));
+        assert!(!finger_by(crate::tablet::TABLET_DEVICE, None, None, false));
     }
 
     #[test]
