@@ -242,6 +242,9 @@ pub struct UiState {
     /// brush header can offer to save the change into it when it is a library preset, and a
     /// duplicate of it takes over (issue #815).
     pub active_preset: Option<String>,
+    /// File of the active preset when it is a library preset (`None` for a built-in one). Names
+    /// are not unique: a preset created from the built-in "Chalk" is also called "Chalk".
+    pub active_preset_file: Option<std::path::PathBuf>,
     /// Properties shows the brush settings regardless of the selected layer (View menu, Shelf
     /// double-click) until the selection changes.
     pub brush_pinned: bool,
@@ -605,6 +608,7 @@ impl UiState {
             brush_scroll_top: false,
             selected_brush: None,
             active_preset: None,
+            active_preset_file: None,
             brush_pinned: false,
             properties_hosts_brush: true,
             capture_select_brush: None,
@@ -976,13 +980,16 @@ impl UiState {
     /// acknowledged in the viewport; a failed preset reports why in the status bar instead.
     pub fn select_shelf_brush(&mut self, brush: subcraft_app::brush_preset::ShelfBrush, now: f64) {
         let library_preset = match brush {
-            subcraft_app::brush_preset::ShelfBrush::Preset(p) => Some(p.name.clone()),
+            subcraft_app::brush_preset::ShelfBrush::Preset(p) => Some((p.name.clone(), p.user_file.clone())),
             subcraft_app::brush_preset::ShelfBrush::Tip(_) => None,
         };
         match self.session.select_shelf_brush(brush, &self.library.alphas) {
             Ok(selected) => {
                 use subcraft_app::brush_preset::PresetKind;
-                self.active_preset = library_preset;
+                (self.active_preset, self.active_preset_file) = match library_preset {
+                    Some((name, file)) => (Some(name), file),
+                    None => (None, None),
+                };
                 // A stitch brush chosen while the Pen tool is in use: the pen draws that stitch
                 // (it used to switch to the Brush, and the path stayed a plain line).
                 if self.tool == Tool::Pen && let Some(stitch) = subcraft_app::stitch::find(&selected.name) {
@@ -1039,7 +1046,7 @@ impl UiState {
     pub fn show_selected_brush(&mut self, preset: Option<(String, String)>) {
         self.open_brush_editor = true;
         self.brush_scroll_top = true;
-        if preset.is_none() { self.active_preset = None; }
+        if preset.is_none() { self.active_preset = None; self.active_preset_file = None; }
         self.selected_brush = preset;
     }
 
