@@ -38,7 +38,10 @@ const WM_POINTERUP: u32 = 0x0247;
 const WM_POINTERLEAVE: u32 = 0x024A;
 const WM_POINTERCAPTURECHANGED: u32 = 0x024C;
 const MK_RBUTTON: usize = 0x0002;
+const PT_TOUCH: u32 = 2;
 const PT_PEN: u32 = 3;
+const PT_MOUSE: u32 = 4;
+const PT_TOUCHPAD: u32 = 5;
 const POINTER_FLAG_INRANGE: u32 = 0x2;
 const POINTER_FLAG_SECONDBUTTON: u32 = 0x20;
 const POINTER_FLAG_DOWN: u32 = 0x1_0000;
@@ -101,6 +104,8 @@ unsafe extern "system" {
     fn GetPointerType(pointer_id: u32, pointer_type: *mut u32) -> i32;
     fn GetPointerPenInfo(pointer_id: u32, info: *mut PointerPenInfo) -> i32;
     fn ScreenToClient(hwnd: Hwnd, point: *mut Point) -> i32;
+    fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    fn EnableMouseInPointer(enable: i32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -335,27 +340,53 @@ fn send(prev: isize, hwnd: Hwnd, synth: impl IntoIterator<Item = Synth>, keys: u
     }
 }
 
-/// The pen message's `POINTER_PEN_INFO`, `None` for touch / mouse pointers.
-fn pen_info(wparam: usize) -> Option<PointerPenInfo> {
+/// The id and `GetPointerType` of a pointer message's pointer.
+fn pointer_type(wparam: usize) -> Option<(u32, u32)> {
     let id = (wparam & 0xffff) as u32;
     let mut kind = 0u32;
-    // SAFETY: plain Win32 calls with valid out pointers.
+    // SAFETY: plain Win32 call with a valid out pointer.
+    (unsafe { GetPointerType(id, &mut kind) } != 0).then_some((id, kind))
+}
+
+/// The pen pointer's `POINTER_PEN_INFO`.
+fn pen_info(id: u32) -> Option<PointerPenInfo> {
+    // SAFETY: plain Win32 call with a valid out pointer.
     unsafe {
-        if GetPointerType(id, &mut kind) == 0 || kind != PT_PEN {
-            return None;
-        }
-        super::note_pen_pointer(u64::from(id));
         let mut info: PointerPenInfo = std::mem::zeroed();
         (GetPointerPenInfo(id, &mut info) != 0).then_some(info)
     }
 }
+
+/// Logged once: the mouse arrives as pointer messages (diagnostics for issue #814).
+static MOUSE_POINTER_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 unsafe extern "system" fn wndproc(hwnd: Hwnd, msg: u32, wparam: usize, lparam_: isize) -> isize {
     let prev = PREVIOUS.load(Ordering::Acquire);
     let keys = wparam & 0xffff;
     match msg {
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => {
-            if let Some(info) = pen_info(wparam) {
+            let kind = pointer_type(wparam);
+            match kind {
+                Some((id, PT_TOUCH)) => super::note_pointer(u64::from(id), super::PointerKind::Finger),
+                Some((id, PT_PEN)) => super::note_pointer(u64::from(id), super::PointerKind::Pen),
+                Some((id, PT_MOUSE | PT_TOUCHPAD)) => {
+                    // The mouse sent as pointer messages (`EnableMouseInPointer` is on, set by
+                    // something in the process). winit would make a touch of each one and drop
+                    // the buttons: every button became a one-finger touch that orbited, and
+                    // the brush never painted (issue #814). Windows' own procedure turns them
+                    // back into ordinary mouse messages, which reach winit as a mouse.
+                    super::note_pointer(u64::from(id), super::PointerKind::Mouse);
+                    if !MOUSE_POINTER_LOGGED.swap(true, Ordering::Relaxed) {
+                        log::info!(target: "subcraft::input", "the mouse arrives as pointer messages (mouse in pointer mode); passing it on as a mouse");
+                    }
+                    // SAFETY: plain Win32 call with this message's own arguments.
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam_) };
+                }
+                _ => {}
+            }
+            if let Some((id, PT_PEN)) = kind
+                && let Some(info) = pen_info(id)
+            {
                 if info.pen_mask & (PEN_MASK_TILT_X | PEN_MASK_TILT_Y | PEN_MASK_ROTATION) != 0 {
                     super::report_pen_pose(pose(&info));
                 }
@@ -466,6 +497,13 @@ pub fn start(frame: &eframe::Frame, ctx: &egui::Context, queue: Queue, api: Tabl
         return Err("SetWindowLongPtrW failed".into());
     }
     PREVIOUS.store(previous, Ordering::Release);
+    // SUBCRAFT_MOUSE_IN_POINTER=1 sends the mouse as pointer messages, as some Windows setups
+    // do (issue #814), to check that the mouse still paints, pans and orbits.
+    if std::env::var_os("SUBCRAFT_MOUSE_IN_POINTER").is_some_and(|v| v == "1") {
+        // SAFETY: plain Win32 call on the UI thread.
+        let ok = unsafe { EnableMouseInPointer(1) } != 0;
+        log::info!(target: "subcraft::input", "SUBCRAFT_MOUSE_IN_POINTER=1: mouse in pointer mode {}", if ok { "on" } else { "failed" });
+    }
     with_shared(sync_wintab);
     Ok(())
 }
