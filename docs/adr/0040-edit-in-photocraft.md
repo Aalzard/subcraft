@@ -44,8 +44,15 @@ dispatches. A new `Command::ReplaceTextureSetLayers` swaps a set's layer list in
 **Dependency.** `photocraft-psd` is a git dependency pinned to a commit so CI can build it. A
 local checkout can override it with a `[patch]` in an uncommitted `.cargo/config.toml`.
 
-**Executable.** `SUBCRAFT_PHOTOCRAFT` env var, then `photocraft` on `PATH`, then a sibling
-development build (`../photocraft/target/{release,debug}/photocraft`). Missing → a clear error.
+**Executable.** `SUBCRAFT_PHOTOCRAFT` env var, then the program the user picked earlier (kept in
+the preferences), then `photocraft` on `PATH`, then where PhotoCraft's own installers put it: on
+Windows the MSI's `App Paths\photocraft.exe` / `Software\PhotoCraft\InstallDir` registry values and
+`%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft` or `%ProgramFiles%\ArtCraft\PhotoCraft` (the MSI does
+not touch `PATH`), on macOS `PhotoCraft.app` in `/Applications` or `~/Applications`, on Linux the
+AppImage's `ai.storyteller.photocraft.desktop` entry and `/usr/bin`; then a `PhotoCraft` folder
+next to SubCraft's, then a sibling development build (`../photocraft/target/{release,debug}/photocraft`).
+Missing → SubCraft asks for the program once with a file dialog and remembers it. The Flatpak is
+not supported: its sandbox cannot see the exchange folder in the host's temp folder.
 
 ## Consequences
 
