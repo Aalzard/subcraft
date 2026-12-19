@@ -2522,6 +2522,39 @@ mod generator_tests {
         let seed = |state: &UiState| match state.session.selected_layer().unwrap().mask.as_ref().unwrap().effects[0].kind { MaskEffectKind::Generator(g) => g.noise.seed, _ => panic!() };
         assert_eq!(seed(&state), 2); state.session.execute(Command::Undo).unwrap(); assert_eq!(seed(&state), 1);
     }
+    /// Issue #818: picking another Pattern in a mask Fill effect's dropdown (Procedural on) must
+    /// dispatch the edit; it stayed on Clouds because the dropdown's response is never "changed".
+    #[test]
+    fn mask_fill_pattern_dropdown_changes_the_pattern() {
+        let ctx = egui::Context::default(); theme::apply(&ctx);
+        let mut state = UiState::new(subcraft_app::Session::new(subcraft_mesh::primitives::plane(2., 1), 128), None);
+        let layer = state.session.selection().layer.unwrap();
+        state.session.execute(Command::AddMask { layer, white: false }).unwrap();
+        let kind = MaskEffectKind::Fill { value: 1.0, procedural: Some(ProceduralParams::new(ProceduralKind::Clouds)), projection: Projection::default() };
+        state.session.execute(Command::AddMaskEffect { layer, kind }).unwrap();
+        let draw = |state: &mut UiState, events| {
+            let mut commands = Vec::new(); let effect = state.session.selected_layer().unwrap().mask.as_ref().unwrap().effects[0].clone();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420., 1000.))), events, ..Default::default() }, |ui| effect_editor(ui, state, layer, &effect, &mut commands));
+            out.textures_delta.clear(); (out, commands)
+        };
+        let pos = |out: &egui::FullOutput, text: &str| out.shapes.iter().filter_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos + t.galley.size()*0.5), _ => None }).last();
+        let click = |state: &mut UiState, p: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            draw(state, vec![egui::Event::PointerMoved(p), button(true)]);
+            draw(state, vec![button(false)])
+        };
+        let (out, _) = draw(&mut state, vec![]);
+        let (_, commands) = click(&mut state, pos(&out, "Clouds").expect("Pattern dropdown"));
+        assert!(commands.is_empty(), "opening the dropdown is not an edit");
+        let (out, _) = draw(&mut state, vec![]);
+        let (_, commands) = click(&mut state, pos(&out, "Grunge").expect("open Pattern list"));
+        assert_eq!(commands.len(), 1, "picking a pattern must dispatch an edit");
+        for command in commands { state.session.execute(command).unwrap(); }
+        let pattern = |state: &UiState| match &state.session.selected_layer().unwrap().mask.as_ref().unwrap().effects[0].kind { MaskEffectKind::Fill { procedural: Some(p), .. } => p.kind, _ => panic!() };
+        assert_eq!(pattern(&state), ProceduralKind::Grunge);
+        state.session.execute(Command::Undo).unwrap();
+        assert_eq!(pattern(&state), ProceduralKind::Clouds);
+    }
     /// Each generator kind shows the Painter controls it uses; Spread is offered for every Edges
     /// generator (also one made without natural wear, like the smart materials' chip lines).
     #[test]
