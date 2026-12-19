@@ -175,24 +175,224 @@ pub fn exchange_dir(texture_set: TextureSetId) -> PathBuf {
     std::env::temp_dir().join("subcraft-photocraft").join(texture_set.0.simple().to_string())
 }
 
-/// The PhotoCraft executable: [`EXECUTABLE_ENV`], then `photocraft` on `PATH`, then a sibling
-/// development checkout next to this program's folder (`…/photocraft/target/{release,debug}`).
-pub fn find_executable() -> Option<PathBuf> {
+/// File name of the PhotoCraft program on this OS (`photocraft`, `photocraft.exe`).
+fn exe_name() -> String {
+    format!("photocraft{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Whether `path` looks like the PhotoCraft program (`photocraft`, `photocraft.exe`, or the
+/// `PhotoCraft` binary inside a macOS app bundle, or a PhotoCraft AppImage).
+pub fn looks_like_photocraft(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("photocraft"))
+}
+
+/// Where PhotoCraft's own installers put it, in the order they are tried. `var` reads an
+/// environment variable, `home` is the user's home folder and `here` this program's path; they
+/// are parameters so the list can be tested on every OS.
+///
+/// * Windows MSI (ADR-0040 does not ship it on `PATH`): `%LOCALAPPDATA%\Programs\ArtCraft\PhotoCraft`
+///   for "just me" (the default) and `%ProgramFiles%\ArtCraft\PhotoCraft` for all users, plus
+///   a `PhotoCraft` folder next to SubCraft's own (both apps in one ArtCraft folder) and a
+///   portable zip unpacked next to SubCraft.
+/// * macOS: `PhotoCraft.app` in `/Applications` or `~/Applications`.
+/// * Linux: `.deb`/`.rpm` put it in `/usr/bin` (on `PATH`); an AppImage registers
+///   `ai.storyteller.photocraft.desktop`, whose `Exec=` names the AppImage.
+pub fn install_candidates(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, home: Option<&Path>, here: Option<&Path>) -> Vec<PathBuf> {
+    let exe = exe_name();
+    let mut out = Vec::new();
+    if cfg!(windows) {
+        for root in ["LOCALAPPDATA"].iter().filter_map(|v| var(v)).map(|r| PathBuf::from(r).join("Programs")).chain(["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"].iter().filter_map(|v| var(v)).map(PathBuf::from)) {
+            out.push(root.join("ArtCraft").join("PhotoCraft").join(&exe));
+            out.push(root.join("PhotoCraft").join(&exe));
+        }
+    }
+    if cfg!(target_os = "macos") {
+        let bundle = Path::new("PhotoCraft.app").join("Contents").join("MacOS").join("PhotoCraft");
+        out.push(Path::new("/Applications").join(&bundle));
+        if let Some(home) = home { out.push(home.join("Applications").join(&bundle)); }
+    }
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        let data = var("XDG_DATA_HOME").map(PathBuf::from).or_else(|| home.map(|h| h.join(".local").join("share")));
+        if let Some(desktop) = data.map(|d| d.join("applications").join("ai.storyteller.photocraft.desktop"))
+            && let Some(p) = std::fs::read_to_string(desktop).ok().and_then(|text| desktop_exec(&text)) {
+            out.push(p);
+        }
+        out.extend(["/usr/bin", "/usr/local/bin", "/opt/photocraft"].iter().map(|d| Path::new(d).join(&exe)));
+        if let Some(home) = home {
+            out.push(home.join(".local").join("bin").join(&exe));
+            out.push(home.join("Applications").join(&exe));
+        }
+    }
+    // Next to SubCraft: a sibling app folder in one suite folder, or the same folder.
+    if let Some(dir) = here.and_then(Path::parent) {
+        out.push(dir.join(&exe));
+        if let Some(parent) = dir.parent() {
+            out.push(parent.join("PhotoCraft").join(&exe));
+            out.push(parent.join("photocraft").join(&exe));
+        }
+    }
+    out
+}
+
+/// The program an AppImage's `.desktop` entry starts: the first word of `Exec=`, quotes removed
+/// (PhotoCraft's AppRun writes `Exec="/path/to/PhotoCraft.AppImage" %F`).
+fn desktop_exec(text: &str) -> Option<PathBuf> {
+    let line = text.lines().map(str::trim).find_map(|l| l.strip_prefix("Exec="))?.trim();
+    let prog = match line.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => line.split_whitespace().next()?,
+    };
+    let path = PathBuf::from(prog);
+    path.is_absolute().then_some(path)
+}
+
+/// Windows: the MSI writes `App Paths\photocraft.exe` and `Software\PhotoCraft\InstallDir` in the
+/// hive it installed for (HKCU for "just me", HKLM for everyone).
+#[cfg(windows)]
+fn registry_candidates() -> Vec<PathBuf> {
+    use winreg::{RegKey, enums::*};
+    let mut out = Vec::new();
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        for view in [KEY_WOW64_64KEY, KEY_WOW64_32KEY] {
+            let root = RegKey::predef(hive);
+            if let Ok(key) = root.open_subkey_with_flags(r"Software\Microsoft\Windows\CurrentVersion\App Paths\photocraft.exe", KEY_READ | view)
+                && let Ok(p) = key.get_value::<String, _>("") {
+                out.push(PathBuf::from(p.trim_matches('"')));
+            }
+            if let Ok(key) = root.open_subkey_with_flags(r"Software\PhotoCraft", KEY_READ | view)
+                && let Ok(dir) = key.get_value::<String, _>("InstallDir") {
+                out.push(PathBuf::from(dir.trim_matches('"')).join("photocraft.exe"));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn registry_candidates() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// The PhotoCraft executable: [`EXECUTABLE_ENV`], then `chosen` (the path the user picked in
+/// SubCraft), then `photocraft` on `PATH`, then where PhotoCraft's installers put it (Windows
+/// registry and install folders, macOS app bundle, Linux AppImage entry; see
+/// [`install_candidates`]), then a sibling development checkout (`…/photocraft/target/{release,debug}`).
+pub fn find_executable(chosen: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os(EXECUTABLE_ENV).map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(p);
     }
-    let exe = format!("photocraft{}", std::env::consts::EXE_SUFFIX);
+    if let Some(p) = chosen.filter(|p| p.is_file()) {
+        return Some(p.to_path_buf());
+    }
+    let exe = exe_name();
     if let Some(p) = std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(&exe)).find(|p| p.is_file())) {
         return Some(p);
     }
-    let here = std::env::current_exe().ok()?;
-    here.ancestors().skip(1).find_map(|dir| {
+    let here = std::env::current_exe().ok();
+    let var = |name: &str| std::env::var_os(name);
+    if let Some(p) = registry_candidates().into_iter().chain(install_candidates(&var, dirs::home_dir().as_deref(), here.as_deref()))
+        .find(|p| p.is_file() && here.as_deref() != Some(p.as_path())) {
+        return Some(p);
+    }
+    here?.ancestors().skip(1).find_map(|dir| {
         ["release", "debug"].iter().map(|profile| dir.join("photocraft").join("target").join(profile).join(&exe)).find(|p| p.is_file())
     })
 }
 
-/// Opens `paths` in PhotoCraft (one process; it shows each file as a document).
-pub fn launch(paths: &[PathBuf]) -> Result<(), String> {
-    let exe = find_executable().ok_or_else(|| format!("PhotoCraft was not found: install it on PATH or set {EXECUTABLE_ENV} to its executable"))?;
+/// The program inside a picked path: a macOS `PhotoCraft.app` bundle becomes its binary.
+pub fn resolve_choice(picked: &Path) -> PathBuf {
+    if picked.extension().is_some_and(|e| e.eq_ignore_ascii_case("app")) {
+        return picked.join("Contents").join("MacOS").join("PhotoCraft");
+    }
+    picked.to_path_buf()
+}
+
+/// Message when PhotoCraft cannot be found; the UI then offers to locate it.
+pub const NOT_FOUND: &str = "PhotoCraft was not found";
+
+/// Opens `paths` in PhotoCraft (one process; it shows each file as a document). `chosen` is the
+/// program the user picked in SubCraft, if any.
+pub fn launch(chosen: Option<&Path>, paths: &[PathBuf]) -> Result<(), String> {
+    let exe = find_executable(chosen).ok_or_else(|| NOT_FOUND.to_string())?;
     std::process::Command::new(&exe).args(paths).spawn().map(|_| ()).map_err(|e| format!("cannot start {}: {e}", exe.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Linux only: Unix paths are not absolute on Windows.
+    #[cfg(unix)]
+    #[test]
+    fn appimage_desktop_entry_names_the_appimage() {
+        let text = "[Desktop Entry]\nName=PhotoCraft\nExec=\"/home/me/Apps/PhotoCraft 0.6.AppImage\" %F\nIcon=x\n";
+        assert_eq!(desktop_exec(text), Some(PathBuf::from("/home/me/Apps/PhotoCraft 0.6.AppImage")));
+        assert_eq!(desktop_exec("Exec=/opt/pc/photocraft %F"), Some(PathBuf::from("/opt/pc/photocraft")));
+        // A bare command is found through PATH, not here.
+        assert_eq!(desktop_exec("Exec=photocraft %F"), None);
+        assert_eq!(desktop_exec("Name=PhotoCraft"), None);
+    }
+
+    #[test]
+    fn a_picked_mac_bundle_means_its_program() {
+        assert_eq!(resolve_choice(Path::new("/Applications/PhotoCraft.app")), Path::new("/Applications/PhotoCraft.app/Contents/MacOS/PhotoCraft"));
+        assert_eq!(resolve_choice(Path::new("D:/Tools/photocraft.exe")), Path::new("D:/Tools/photocraft.exe"));
+        assert!(looks_like_photocraft(Path::new("C:/x/PhotoCraft.exe")));
+        assert!(looks_like_photocraft(Path::new("/a/PhotoCraft.app/Contents/MacOS/PhotoCraft")));
+        assert!(looks_like_photocraft(Path::new("/a/photocraft-0.6.0-linux-x86_64.AppImage")));
+        assert!(!looks_like_photocraft(Path::new("C:/x/notepad.exe")));
+    }
+
+    /// The folders PhotoCraft's installers use are searched (issue: "Send to PhotoCraft says it is
+    /// not installed, but it is": the MSI does not put PhotoCraft on PATH).
+    #[test]
+    fn installer_folders_are_candidates() {
+        let root = std::env::temp_dir().join(format!("subcraft-photocraft-find-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("Local");
+        let pf = root.join("ProgramFiles");
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".local/share/applications")).unwrap();
+        std::fs::write(home.join(".local/share/applications/ai.storyteller.photocraft.desktop"), "Exec=\"/apps/PhotoCraft.AppImage\" %F\n").unwrap();
+        let vars = |name: &str| match name {
+            "LOCALAPPDATA" => Some(local.clone().into_os_string()),
+            "ProgramFiles" => Some(pf.clone().into_os_string()),
+            _ => None,
+        };
+        let here = root.join("Suite").join("SubCraft").join(format!("subcraft{}", std::env::consts::EXE_SUFFIX));
+        let list = install_candidates(&vars, Some(&home), Some(&here));
+        let exe = exe_name();
+        let has = |p: PathBuf| assert!(list.contains(&p), "{} missing from {list:#?}", p.display());
+        if cfg!(windows) {
+            has(local.join("Programs").join("ArtCraft").join("PhotoCraft").join(&exe));
+            has(pf.join("ArtCraft").join("PhotoCraft").join(&exe));
+        } else {
+            assert!(!list.iter().any(|p| p.starts_with(&local) || p.starts_with(&pf)), "Windows folders only on Windows");
+        }
+        if cfg!(target_os = "macos") {
+            has(PathBuf::from("/Applications/PhotoCraft.app/Contents/MacOS/PhotoCraft"));
+            has(home.join("Applications/PhotoCraft.app/Contents/MacOS/PhotoCraft"));
+        }
+        if cfg!(all(unix, not(target_os = "macos"))) {
+            has(PathBuf::from("/apps/PhotoCraft.AppImage"));
+            has(PathBuf::from("/usr/bin").join(&exe));
+        }
+        // Both apps in one suite folder.
+        has(root.join("Suite").join("PhotoCraft").join(&exe));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_chosen_program_is_used_and_a_missing_one_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("subcraft-photocraft-chosen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let picked = dir.join(exe_name());
+        std::fs::write(&picked, b"").unwrap();
+        if std::env::var_os(EXECUTABLE_ENV).is_none() {
+            assert_eq!(find_executable(Some(&picked)), Some(picked.clone()));
+        }
+        let gone = dir.join("gone").join(exe_name());
+        assert_ne!(find_executable(Some(&gone)), Some(gone));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

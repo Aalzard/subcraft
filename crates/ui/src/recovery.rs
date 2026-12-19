@@ -140,6 +140,9 @@ pub struct Preferences {
     /// views too (lit, as displayed) instead of the material's own value, which is what the
     /// Eyedropper tool takes (issue #804). Off by default.
     pub picker_reads_screen: bool,
+    /// The PhotoCraft program picked by the user for Edit in PhotoCraft, when it was not found
+    /// where PhotoCraft installs itself (empty = search for it).
+    pub photocraft_path: String,
     /// The 85% default has been applied (settings saved before it were on 95%; they load
     /// with this false).
     #[serde(default)]
@@ -221,6 +224,7 @@ impl Default for Preferences {
             accent_color: None,
             recent_colors: Vec::new(),
             picker_reads_screen: false,
+            photocraft_path: String::new(),
             ui_size_85: true,
             community: Default::default(),
         }

@@ -796,14 +796,39 @@ impl UiState {
 
     /// Edit in PhotoCraft: write the selected texture set's layers as PSDs and open them.
     pub fn start_photocraft(&mut self, now: f64) {
-        let dir = subcraft_app::photocraft::exchange_dir(self.session.selection().texture_set);
-        match subcraft_app::photocraft::Exchange::start(&self.session, &dir, subcraft_app::photocraft::launch) {
+        self.start_photocraft_with(now, locate_photocraft);
+    }
+
+    /// [`Self::start_photocraft`] with the "where is PhotoCraft?" question as a parameter (a file
+    /// dialog in the app, a stub in tests). It is asked only when PhotoCraft is found nowhere; the
+    /// answer is kept in the preferences so the question comes once.
+    pub fn start_photocraft_with(&mut self, now: f64, locate: impl FnOnce() -> Option<std::path::PathBuf>) {
+        use subcraft_app::photocraft;
+        let dir = photocraft::exchange_dir(self.session.selection().texture_set);
+        let chosen = self.photocraft_choice();
+        let mut result = photocraft::Exchange::start(&self.session, &dir, |paths| photocraft::launch(chosen.as_deref(), paths));
+        if matches!(&result, Err(e) if e == photocraft::NOT_FOUND) {
+            match locate().map(|p| photocraft::resolve_choice(&p)) {
+                Some(p) if photocraft::looks_like_photocraft(&p) && p.is_file() => {
+                    self.recovery.prefs.photocraft_path = p.display().to_string();
+                    result = photocraft::Exchange::start(&self.session, &dir, |paths| photocraft::launch(Some(&p), paths));
+                }
+                Some(p) => result = Err(format!("{} is not the PhotoCraft program", p.display())),
+                None => result = Err("PhotoCraft was not found. Install it from getartcraft.com, or pick the PhotoCraft program when asked".into()),
+            }
+        }
+        match result {
             Ok(ex) => {
                 self.set_status(format!("Editing {} in PhotoCraft: saves there come back here automatically", ex.set_name()), now);
                 self.photocraft = Some(ex);
             }
             Err(e) => self.set_status(format!("Edit in PhotoCraft: {e}"), now),
         }
+    }
+
+    /// The PhotoCraft program picked in an earlier "where is PhotoCraft?" dialog.
+    fn photocraft_choice(&self) -> Option<std::path::PathBuf> {
+        Some(&self.recovery.prefs.photocraft_path).filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
     }
 
     /// Stop bringing PhotoCraft saves back (PhotoCraft itself stays open).
@@ -1324,4 +1349,16 @@ mod modal_tests {
         state.picked("Picked color", 0.0);
         assert_eq!(state.tool, Tool::Eyedropper);
     }
+}
+
+/// Ask where PhotoCraft is (it was found neither on `PATH` nor where its installers put it).
+fn locate_photocraft() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut dialog = rfd::FileDialog::new().set_title("Where is PhotoCraft?");
+        if cfg!(windows) { dialog = dialog.add_filter("PhotoCraft", &["exe"]); }
+        dialog.pick_file()
+    }
+    #[cfg(target_arch = "wasm32")]
+    { None }
 }
