@@ -321,6 +321,8 @@ pub fn launch(chosen: Option<&Path>, paths: &[PathBuf]) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// Linux only: Unix paths are not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn appimage_desktop_entry_names_the_appimage() {
         let text = "[Desktop Entry]\nName=PhotoCraft\nExec=\"/home/me/Apps/PhotoCraft 0.6.AppImage\" %F\nIcon=x\n";
