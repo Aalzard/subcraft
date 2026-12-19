@@ -238,6 +238,10 @@ pub struct UiState {
     /// The Shelf brush (preset or tip name) last chosen and the tip it set: highlights that
     /// Shelf tile while the brush still uses the tip.
     pub selected_brush: Option<(String, String)>,
+    /// Name of the preset last loaded from the Shelf. Kept while the brush is changed, so the
+    /// brush header can offer to save the change into it when it is a library preset, and a
+    /// duplicate of it takes over (issue #815).
+    pub active_preset: Option<String>,
     /// Properties shows the brush settings regardless of the selected layer (View menu, Shelf
     /// double-click) until the selection changes.
     pub brush_pinned: bool,
@@ -600,6 +604,7 @@ impl UiState {
             open_brush_editor: false,
             brush_scroll_top: false,
             selected_brush: None,
+            active_preset: None,
             brush_pinned: false,
             properties_hosts_brush: true,
             capture_select_brush: None,
@@ -970,9 +975,14 @@ impl UiState {
     /// or Paint-effect destination is untouched. Only a brush that actually became active is
     /// acknowledged in the viewport; a failed preset reports why in the status bar instead.
     pub fn select_shelf_brush(&mut self, brush: subcraft_app::brush_preset::ShelfBrush, now: f64) {
+        let library_preset = match brush {
+            subcraft_app::brush_preset::ShelfBrush::Preset(p) => Some(p.name.clone()),
+            subcraft_app::brush_preset::ShelfBrush::Tip(_) => None,
+        };
         match self.session.select_shelf_brush(brush, &self.library.alphas) {
             Ok(selected) => {
                 use subcraft_app::brush_preset::PresetKind;
+                self.active_preset = library_preset;
                 // A stitch brush chosen while the Pen tool is in use: the pen draws that stitch
                 // (it used to switch to the Brush, and the path stayed a plain line).
                 if self.tool == Tool::Pen && let Some(stitch) = subcraft_app::stitch::find(&selected.name) {
@@ -1029,6 +1039,7 @@ impl UiState {
     pub fn show_selected_brush(&mut self, preset: Option<(String, String)>) {
         self.open_brush_editor = true;
         self.brush_scroll_top = true;
+        if preset.is_none() { self.active_preset = None; }
         self.selected_brush = preset;
     }
 

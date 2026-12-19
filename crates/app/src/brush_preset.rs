@@ -195,6 +195,29 @@ impl Session {
         Ok((preset, saved_tip))
     }
 
+    /// Whether the tool no longer matches `p` in what the preset holds: the tip, the brush
+    /// settings and stroke options (brush and tool presets) and the material (tool presets with a
+    /// material, material presets). Cheap enough for every frame: channel images are compared by
+    /// channel, not by pixels, and the stencil is not compared. Issue #815: a duplicated preset
+    /// given a new alpha and size kept its old file, with nothing saying it had to be saved.
+    pub fn differs_from_preset(&self, p: &BrushPreset) -> bool {
+        let b = &self.brush;
+        if p.kind.has_brush() {
+            let tip = b.alpha.is_some().then_some(b.alpha_name.as_str());
+            if tip != p.tip.as_deref() {
+                return true;
+            }
+            // Compared as loading leaves them: a file value past a limit was clamped.
+            let settings = crate::session::checked_brush_settings(p.settings).unwrap_or(p.settings);
+            let options = crate::session::checked_stroke_options(p.options).unwrap_or(p.options);
+            if b.settings != settings || b.options != options {
+                return true;
+            }
+        }
+        let holds_material = p.kind == PresetKind::Material || (p.kind == PresetKind::Tool && !p.material.channels.is_empty());
+        holds_material && comparable(&b.material) != comparable(&self.keep_channels_off(p.material.clone()))
+    }
+
     /// The current brush and material as a preset: a tool preset without a tool. It is written
     /// as version 2, which says nothing about the stencil, so loading it leaves the stencil alone.
     pub fn brush_preset(&self, name: &str) -> BrushPreset {
@@ -342,6 +365,14 @@ impl Session {
             }
         }
     }
+}
+
+/// A material with its image ids blanked: loading a preset imports its images under new ids.
+fn comparable(m: &BrushMaterial) -> BrushMaterial {
+    let mut m = m.clone();
+    for id in m.textures.values_mut() { *id = subcraft_core::ResourceId::nil(); }
+    if let Some(s) = m.stamp.as_mut() { s.resource = s.resource.map(|_| subcraft_core::ResourceId::nil()); }
+    m
 }
 
 /// A Shelf > Brushes entry.

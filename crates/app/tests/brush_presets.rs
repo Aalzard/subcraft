@@ -153,3 +153,63 @@ fn presets_saved_before_radial_symmetry_load_with_radial_off() {
     assert_eq!(preset.options.copies(), 2);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Issue #815: a duplicated preset given a new alpha and size must be saved into its own file
+/// (Update from current tool) and come back after a restart; the tool says when it has changed.
+#[test]
+fn duplicated_preset_keeps_a_new_alpha_and_settings_after_update() {
+    use subcraft_app::brush_preset::{builtin, duplicate_brush_preset, load_brush_preset, ShelfBrush};
+    let (dir, lib) = temp_lib("dup815");
+    let tips = alphas::builtin();
+    let original = builtin().into_iter().find(|p| p.name == "Dirt Grunge").unwrap();
+    let copy = duplicate_brush_preset(&lib, &original).unwrap();
+    assert_eq!(copy.name, "Dirt Grunge copy");
+
+    let mut s = Session::new(primitives::cube(1.0), 128);
+    s.select_shelf_brush(ShelfBrush::Preset(&copy), &tips).unwrap();
+    assert_eq!(s.brush.alpha_name, "Grunge");
+    assert!(!s.differs_from_preset(&copy), "just loaded: unchanged");
+
+    let splatter = tips.iter().find(|t| t.name == "Splatter").unwrap();
+    s.set_brush_alpha(splatter);
+    assert!(s.differs_from_preset(&copy), "a new alpha is a change");
+    s.brush.settings.size = 3.0;
+    s.brush.settings.flow = 0.9;
+
+    let (updated, _) = s.update_preset(&lib, &copy, None).unwrap();
+    assert!(!s.differs_from_preset(&updated), "saved: unchanged again");
+    // A restart reads the file again.
+    let reread = load_brush_preset(copy.user_file.as_ref().unwrap()).unwrap();
+    assert_eq!(reread.tip.as_deref(), Some("Splatter"));
+    assert_eq!(reread.settings.size, 3.0);
+    assert_eq!(reread.settings.flow, 0.9);
+    let mut fresh = Session::new(primitives::cube(1.0), 128);
+    fresh.select_shelf_brush(ShelfBrush::Preset(&reread), &tips).unwrap();
+    assert_eq!(fresh.brush.alpha_name, "Splatter");
+    assert_eq!(fresh.brush.settings, s.brush.settings);
+    // The original built-in preset is untouched.
+    assert_eq!(original.tip.as_deref(), Some("Grunge"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn preset_change_detection_follows_what_the_kind_holds() {
+    use subcraft_app::brush_preset::{PresetKind, ShelfBrush};
+    let (dir, lib) = temp_lib("differs815");
+    let tips = alphas::builtin();
+    let mut s = Session::new(primitives::cube(1.0), 128);
+    s.brush.material.set(ChannelKind::BaseColor, ChannelValue::rgb(0.2, 0.3, 0.4));
+    let (brush, _) = s.create_preset(&lib, "Brush only", PresetKind::Brush, None).unwrap();
+    let (material, _) = s.create_preset(&lib, "Material only", PresetKind::Material, None).unwrap();
+    s.select_shelf_brush(ShelfBrush::Preset(&brush), &tips).unwrap();
+    // A brush preset holds no material: changing the colour is no change to it.
+    s.brush.material.set(ChannelKind::BaseColor, ChannelValue::rgb(0.9, 0.1, 0.1));
+    assert!(!s.differs_from_preset(&brush));
+    assert!(s.differs_from_preset(&material), "the material preset holds the colour");
+    s.brush.settings.hardness = 0.123;
+    assert!(s.differs_from_preset(&brush));
+    assert!(s.differs_from_preset(&material));
+    s.select_shelf_brush(ShelfBrush::Preset(&material), &tips).unwrap();
+    assert!(!s.differs_from_preset(&material), "a material preset ignores the brush settings");
+    std::fs::remove_dir_all(&dir).ok();
+}
