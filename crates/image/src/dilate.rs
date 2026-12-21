@@ -5,13 +5,6 @@
 /// parallel); `u32::MAX` everywhere when nothing is covered. Use it to pad several images that share
 /// one coverage with [`apply_nearest`].
 pub fn nearest_covered(width: usize, height: usize, covered: &[bool]) -> Vec<u32> {
-    nearest_covered_from(width, height, covered, (width.max(height).next_power_of_two() / 2).max(1))
-}
-
-/// [`nearest_covered`] starting the jump flood at `first_step`: a texel finds its nearest covered
-/// texel reliably only within about `2 * first_step` texels (farther ones may stay `u32::MAX`),
-/// for fewer passes when only a band around the covered texels matters.
-fn nearest_covered_from(width: usize, height: usize, covered: &[bool], first_step: usize) -> Vec<u32> {
     use rayon::prelude::*;
     let n = width * height;
     assert_eq!(covered.len(), n);
@@ -28,7 +21,7 @@ fn nearest_covered_from(width: usize, height: usize, covered: &[bool], first_ste
     let pack = |i: usize| ((i / width) << 16 | (i % width)) as u32;
     let mut seed: Vec<u32> = (0..n).into_par_iter().map(|i| if covered[i] { pack(i) } else { NONE }).collect();
     let mut next = vec![NONE; n];
-    let mut step = first_step.max(1);
+    let mut step = (width.max(height).next_power_of_two() / 2).max(1);
     loop {
         let src = &seed;
         next.par_chunks_mut(width).enumerate().for_each(|(y, row)| {
@@ -368,43 +361,142 @@ pub struct DisplayPadding {
 impl DisplayPadding {
     /// `covered` holds `width × height` texels, row-major. `radius` is clamped to one tile.
     pub fn new(width: u32, height: u32, covered: &[bool], radius: u32) -> Self {
-        use crate::tiled::TILE_SIZE;
+        use crate::tiled::{TILE_SIZE, TILE_TEXELS};
+        assert_eq!(covered.len(), width as usize * height as usize);
+        let tiles_x = width.div_ceil(TILE_SIZE);
+        let tiles_y = height.div_ceil(TILE_SIZE);
+        let tiles: Vec<Vec<bool>> = (0..tiles_x * tiles_y)
+            .map(|t| {
+                let (x0, y0) = ((t % tiles_x) * TILE_SIZE, (t / tiles_x) * TILE_SIZE);
+                let mut tile = vec![false; TILE_TEXELS];
+                let mut any = false;
+                for y in y0..(y0 + TILE_SIZE).min(height) {
+                    for x in x0..(x0 + TILE_SIZE).min(width) {
+                        let c = covered[(y * width + x) as usize];
+                        tile[((y - y0) * TILE_SIZE + x - x0) as usize] = c;
+                        any |= c;
+                    }
+                }
+                if any { tile } else { Vec::new() }
+            })
+            .collect();
+        Self::from_tiles(width, height, &tiles, radius)
+    }
+
+    /// [`DisplayPadding::new`] from the coverage of each tile (`TILE_SIZE²` texels, row-major
+    /// within the tile; an empty `Vec` for a tile with nothing covered), so that no whole-image
+    /// buffer is ever allocated: an 8K set used to need about 600 MB while its padding was built.
+    /// Each tile finds its gutter's nearest island texels (exact Euclidean distance) in a window
+    /// reaching `radius` into its neighbours.
+    pub fn from_tiles(width: u32, height: u32, tiles: &[Vec<bool>], radius: u32) -> Self {
+        use crate::tiled::{TILE_SIZE, TILE_TEXELS};
         use rayon::prelude::*;
-        let (w, h) = (width as usize, height as usize);
-        assert_eq!(covered.len(), w * h);
         let radius = radius.clamp(1, TILE_SIZE);
         let tiles_x = width.div_ceil(TILE_SIZE);
         let tiles_y = height.div_ceil(TILE_SIZE);
-        let nearest = nearest_covered_from(w, h, covered, radius.next_power_of_two() as usize);
+        assert_eq!(tiles.len(), (tiles_x * tiles_y) as usize);
+        assert!(tiles.iter().all(|t| t.is_empty() || t.len() == TILE_TEXELS));
+        let covered_at = |x: u32, y: u32| {
+            let tile = &tiles[((y / TILE_SIZE) * tiles_x + x / TILE_SIZE) as usize];
+            !tile.is_empty() && tile[((y % TILE_SIZE) * TILE_SIZE + x % TILE_SIZE) as usize]
+        };
         let r2 = (radius * radius) as i64;
-        let tiles = (0..(tiles_x * tiles_y) as usize)
+        let out = (0..(tiles_x * tiles_y) as usize)
             .into_par_iter()
             .map(|t| {
-                let (x0, y0) = ((t as u32 % tiles_x) * TILE_SIZE, (t as u32 / tiles_x) * TILE_SIZE);
-                let mut out = Vec::new();
-                for y in y0..(y0 + TILE_SIZE).min(height) {
-                    for x in x0..(x0 + TILE_SIZE).min(width) {
-                        let i = y as usize * w + x as usize;
-                        let s = nearest[i];
-                        if covered[i] || s == u32::MAX {
-                            continue;
+                let (tx, ty) = (t as u32 % tiles_x, t as u32 / tiles_x);
+                let (x0, y0) = (tx * TILE_SIZE, ty * TILE_SIZE);
+                let (x1, y1) = ((x0 + TILE_SIZE).min(width), (y0 + TILE_SIZE).min(height));
+                // Nothing to pad: a tile whose texels are all covered, or one with no island near it.
+                let own = &tiles[t];
+                if !own.is_empty() && (y0..y1).all(|y| (x0..x1).all(|x| own[((y - y0) * TILE_SIZE + x - x0) as usize])) {
+                    return Box::default();
+                }
+                let near = (ty.saturating_sub(1)..=(ty + 1).min(tiles_y - 1))
+                    .any(|ny| (tx.saturating_sub(1)..=(tx + 1).min(tiles_x - 1)).any(|nx| !tiles[(ny * tiles_x + nx) as usize].is_empty()));
+                if !near {
+                    return Box::default();
+                }
+                // The window: this tile and `radius` texels around it, inside the image.
+                let (wx0, wy0) = (x0.saturating_sub(radius), y0.saturating_sub(radius));
+                let (wx1, wy1) = ((x1 + radius).min(width), (y1 + radius).min(height));
+                let (ww, wh) = ((wx1 - wx0) as usize, (wy1 - wy0) as usize);
+                // Column pass: the nearest covered row in each window column, for the tile's rows.
+                const NONE: i32 = i32::MIN;
+                let rows = (y1 - y0) as usize;
+                let mut col = vec![NONE; rows * ww];
+                let mut down = Vec::with_capacity(wh);
+                for cx in 0..ww {
+                    let x = wx0 + cx as u32;
+                    let mut last = NONE;
+                    down.clear();
+                    down.resize(wh, NONE);
+                    for cy in 0..wh {
+                        if covered_at(x, wy0 + cy as u32) { last = cy as i32; }
+                        down[cy] = last;
+                    }
+                    last = NONE;
+                    for cy in (0..wh).rev() {
+                        if covered_at(x, wy0 + cy as u32) { last = cy as i32; }
+                        let y = wy0 + cy as u32;
+                        if y >= y0 && y < y1 {
+                            let (a, b) = (down[cy], last);
+                            let best = match (a, b) {
+                                (NONE, b) => b,
+                                (a, NONE) => a,
+                                (a, b) => if cy as i32 - a <= b - cy as i32 { a } else { b },
+                            };
+                            col[(y - y0) as usize * ww + cx] = best;
                         }
-                        let (sx, sy) = (s % width, s / width);
+                    }
+                }
+                // Row pass: lower envelope of the columns' parabolas (Felzenszwalb).
+                let mut pads = Vec::new();
+                let mut v: Vec<usize> = Vec::with_capacity(ww);
+                let mut z: Vec<f64> = Vec::with_capacity(ww + 1);
+                for y in y0..y1 {
+                    let row = &col[(y - y0) as usize * ww..][..ww];
+                    let cy = (y - wy0) as i64;
+                    let f = |q: usize| { let d = cy - row[q] as i64; (d * d) as f64 };
+                    v.clear();
+                    z.clear();
+                    for q in 0..ww {
+                        if row[q] == NONE { continue; }
+                        loop {
+                            let Some(&p) = v.last() else { z.push(f64::NEG_INFINITY); v.push(q); break };
+                            let s = ((f(q) + (q * q) as f64) - (f(p) + (p * p) as f64)) / (2.0 * (q as f64 - p as f64));
+                            if s <= *z.last().unwrap() {
+                                v.pop();
+                                z.pop();
+                            } else {
+                                z.push(s);
+                                v.push(q);
+                                break;
+                            }
+                        }
+                    }
+                    if v.is_empty() { continue; }
+                    let mut k = 0;
+                    for x in x0..x1 {
+                        let cx = (x - wx0) as usize;
+                        while k + 1 < v.len() && z[k + 1] < cx as f64 { k += 1; }
+                        let i = ((y - y0) * TILE_SIZE + x - x0) as usize;
+                        if !own.is_empty() && own[i] { continue; }
+                        let q = v[k];
+                        let (sx, sy) = (wx0 + q as u32, wy0 + row[q] as u32);
                         let (dx, dy) = (sx as i64 - x as i64, sy as i64 - y as i64);
-                        if dx * dx + dy * dy > r2 {
-                            continue;
-                        }
-                        out.push(PadTexel {
-                            dst: ((y - y0) * TILE_SIZE + (x - x0)) as u16,
+                        if dx * dx + dy * dy > r2 { continue; }
+                        pads.push(PadTexel {
+                            dst: i as u16,
                             src: ((sy % TILE_SIZE) * TILE_SIZE + sx % TILE_SIZE) as u16,
                             src_tile: (sy / TILE_SIZE) * tiles_x + sx / TILE_SIZE,
                         });
                     }
                 }
-                out.into_boxed_slice()
+                pads.into_boxed_slice()
             })
             .collect();
-        Self { width, height, radius, tiles_x, tiles }
+        Self { width, height, radius, tiles_x, tiles: out }
     }
 
     /// The padded texels of tile `index` (empty for tiles without gutter near an island).
@@ -620,6 +712,46 @@ mod tests {
         assert_eq!(pad.affected(&[0]), vec![0, 1]);
         assert_eq!(pad.affected(&[1]), vec![1, 2]);
         assert!(pad.padded_tiles().count() >= 2);
+    }
+
+    /// Random islands at sizes that are not whole tiles, radii up to a tile: every gutter texel
+    /// within the radius is padded from an island texel at the exact nearest distance, the rest
+    /// are left alone (the padding is built tile by tile, never over the whole image).
+    #[test]
+    fn display_padding_is_exact_on_random_islands() {
+        use crate::tiled::TILE_SIZE;
+        let mut seed = 0x2545_f491_u32;
+        let mut rand = move || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed };
+        for (w, h, radius) in [(150usize, 97usize, 3u32), (130, 130, 32), (64, 200, 17), (257, 66, 64)] {
+            let blobs: Vec<(i64, i64, i64)> = (0..6).map(|_| ((rand() % w as u32) as i64, (rand() % h as u32) as i64, 1 + (rand() % 12) as i64)).collect();
+            let covered: Vec<bool> = (0..w * h).map(|i| {
+                let (x, y) = ((i % w) as i64, (i / w) as i64);
+                blobs.iter().any(|&(bx, by, r)| (x - bx).pow(2) + (y - by).pow(2) <= r * r) || (x * 7 + y * 3) % 211 == 0
+            }).collect();
+            let sites: Vec<(i64, i64)> = (0..w * h).filter(|&k| covered[k]).map(|k| ((k % w) as i64, (k / w) as i64)).collect();
+            let best = |x: i64, y: i64| sites.iter().map(|&(sx, sy)| (sx - x).pow(2) + (sy - y).pow(2)).min().unwrap();
+            let pad = DisplayPadding::new(w as u32, h as u32, &covered, radius);
+            let tiles_x = (w as u32).div_ceil(TILE_SIZE);
+            let mut padded = vec![false; w * h];
+            for t in 0..(tiles_x * (h as u32).div_ceil(TILE_SIZE)) as usize {
+                let (x0, y0) = ((t as u32 % tiles_x) * TILE_SIZE, (t as u32 / tiles_x) * TILE_SIZE);
+                for p in pad.tile(t) {
+                    let (x, y) = (x0 + p.dst as u32 % TILE_SIZE, y0 + p.dst as u32 / TILE_SIZE);
+                    let (sx, sy) = ((p.src_tile % tiles_x) * TILE_SIZE + p.src as u32 % TILE_SIZE, (p.src_tile / tiles_x) * TILE_SIZE + p.src as u32 / TILE_SIZE);
+                    assert!((x as usize) < w && (y as usize) < h && !covered[y as usize * w + x as usize]);
+                    assert!(covered[sy as usize * w + sx as usize], "the source is an island texel");
+                    let d = (sx as i64 - x as i64).pow(2) + (sy as i64 - y as i64).pow(2);
+                    assert_eq!(d, best(x as i64, y as i64), "{w}x{h} r{radius}: nearest island texel for ({x}, {y})");
+                    padded[y as usize * w + x as usize] = true;
+                }
+            }
+            let r2 = (radius.min(TILE_SIZE) as i64).pow(2);
+            for i in 0..w * h {
+                if !covered[i] {
+                    assert_eq!(padded[i], best((i % w) as i64, (i / w) as i64) <= r2, "{w}x{h} r{radius}: texel {i}");
+                }
+            }
+        }
     }
 
 }
