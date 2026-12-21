@@ -50,6 +50,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("3D navigation", "3D 導覽"),
     ("Tablet input", "繪圖板輸入"),
     ("Touch input", "觸控輸入"),
+    ("Title bar", "標題列"),
+    ("SUBCRAFT_NATIVE_TITLE_BAR is set, so the system title bar is used.", "已設定 SUBCRAFT_NATIVE_TITLE_BAR，因此使用系統標題列。"),
     ("Touch-friendly controls", "觸控友善控制項"),
     ("Larger buttons, sliders, checkboxes and scroll bars with more space between them, easier to hit with a finger.", "放大按鈕、滑桿、核取方塊與捲軸並加大間距，方便用手指點按。"),
     ("A black & white image or a logo with transparency", "黑白圖片或帶透明背景的標誌"),

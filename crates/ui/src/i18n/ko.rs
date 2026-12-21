@@ -50,6 +50,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("3D navigation", "3D 탐색"),
     ("Tablet input", "태블릿 입력"),
     ("Touch input", "터치 입력"),
+    ("Title bar", "제목 표시줄"),
+    ("SUBCRAFT_NATIVE_TITLE_BAR is set, so the system title bar is used.", "SUBCRAFT_NATIVE_TITLE_BAR가 설정되어 있어 시스템 제목 표시줄을 사용합니다."),
     ("Touch-friendly controls", "터치 친화적 컨트롤"),
     ("Larger buttons, sliders, checkboxes and scroll bars with more space between them, easier to hit with a finger.", "버튼, 슬라이더, 체크박스, 스크롤 막대를 더 크게 하고 간격을 넓혀 손가락으로 누르기 쉽게 합니다."),
     ("A black & white image or a logo with transparency", "흑백 이미지 또는 투명 배경의 로고"),
