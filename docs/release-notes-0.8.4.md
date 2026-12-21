@@ -1,6 +1,7 @@
 SubCraft 0.8.4.
 
 - **Title bar**: Settings > General > Title bar can show only the close button (GNOME style) or use your system's title bar.
+- **Window**: Maximize and edge resizing work again after quitting in fullscreen (F11).
 - **Mask Fill effect**: the Procedural Pattern dropdown no longer stays stuck on Clouds.
 - **Windows mouse**: the brush paints again on systems where every mouse button orbited the view.
 - **Brush presets**: Rename works, and Save to preset appears when you change a brush loaded from a preset.

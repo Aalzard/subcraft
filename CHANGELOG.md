@@ -17,6 +17,7 @@ Same project schema as 0.8.0 to 0.8.3 (21).
 - Windows: the brush paints again and mouse buttons no longer all orbit the view when the mouse arrives as pointer input (issue #814).
 - Mask Fill effect: the Pattern dropdown with Procedural on was stuck on Clouds. Non-uniform Blur's Blur map and Color Match's Source Color Mode dropdowns had the same bug (issue #818).
 - Brush presets: the Rename field no longer closes when clicked, the brush header offers Save to preset when the brush changed since a preset was loaded, and a preset created from a changed built-in becomes the active preset (issue #815).
+- A window closed in fullscreen (F11) reopened fullscreen, where Maximize/Restore did nothing and the window edges could not be dragged. It now reopens maximized, and Restore leaves fullscreen.
 - Opening a project no longer spikes RAM (up to ~600 MB per 8K texture set) while the viewport UV padding is built.
 
 ## 0.8.3 - 2026-12-18

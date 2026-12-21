@@ -6526,7 +6526,8 @@ entries in `Cargo.lock`). Project schema unchanged (21).
   issue #814), #820 and #821 (brush preset Rename field, Save to preset, a preset made from a changed built-in
   becomes active, issue #815), #819 (`prop_row_reset` marks dropdown picks changed: mask Fill Pattern, Non-uniform
   Blur map, Color Match source mode, issue #818), #823 (Settings > General > Title bar: all buttons, close only,
-  system title bar, issue #822).
+  system title bar, issue #822), #825 (Restore leaves fullscreen; a window saved fullscreen reopens
+  maximized: Maximize and edge resizing looked dead on Windows).
 * Checks from the PRs: `mask_fill_pattern_dropdown_changes_the_pattern` (fails on 8ca924d with no edit sent) and a
   real-app Xvfb run of the #818 steps (black mask > Fill > Procedural > Pattern Scratches sticks);
   `title_bar_setting_picks_the_buttons`, `title_bar_setting_switches_the_os_frame` and a real-app Xvfb + openbox run
