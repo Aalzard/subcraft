@@ -116,6 +116,23 @@ fn maximized(ui: &Ui) -> bool {
     ui.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false))
 }
 
+fn fullscreen(ui: &Ui) -> bool {
+    ui.input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
+/// The window command of a caption button. A fullscreen window (F11) shows Restore, which leaves
+/// fullscreen: `Maximized(false)` does nothing there, so Restore and the edge resize handles were
+/// both dead and the window looked stuck at screen size.
+pub fn caption_command(kind: Caption, fullscreen: bool) -> ViewportCommand {
+    match kind {
+        Caption::Minimize => ViewportCommand::Minimized(true),
+        Caption::Maximize => ViewportCommand::Maximized(true),
+        Caption::Restore if fullscreen => ViewportCommand::Fullscreen(false),
+        Caption::Restore => ViewportCommand::Maximized(false),
+        Caption::Close => ViewportCommand::Close,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Caption {
     Minimize,
@@ -146,12 +163,7 @@ pub fn caption_buttons(ui: &mut Ui) {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, kind.tooltip()));
         paint_caption(ui, rect, kind, response.hovered(), response.is_pointer_button_down_on());
         if response.clicked() {
-            ui.ctx().send_viewport_cmd(match kind {
-                Caption::Minimize => ViewportCommand::Minimized(true),
-                Caption::Maximize => ViewportCommand::Maximized(true),
-                Caption::Restore => ViewportCommand::Maximized(false),
-                Caption::Close => ViewportCommand::Close,
-            });
+            ui.ctx().send_viewport_cmd(caption_command(kind, fullscreen(ui)));
         }
     }
 }
@@ -199,7 +211,7 @@ pub fn title_bar_background(ui: &mut Ui, rect: Rect) {
     let response = ui.interact(rect, Id::new("subcraft-title-bar"), Sense::click_and_drag());
     if response.double_clicked() {
         let max = maximized(ui);
-        ui.ctx().send_viewport_cmd(ViewportCommand::Maximized(!max));
+        ui.ctx().send_viewport_cmd(if fullscreen(ui) { ViewportCommand::Fullscreen(false) } else { ViewportCommand::Maximized(!max) });
     } else if response.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
@@ -280,6 +292,15 @@ mod tests {
         assert_eq!(edge_at(screen, pos2(3.0, 590.0)), Some(ResizeDirection::SouthWest));
         assert_eq!(edge_at(screen, pos2(20.0, 20.0)), None, "inside, near a corner but past the band");
         assert_eq!(edge_at(screen, pos2(-20.0, 300.0)), None, "outside the window");
+    }
+
+    /// Restore on a fullscreen window leaves fullscreen; un-maximizing it would do nothing.
+    #[test]
+    fn restore_leaves_fullscreen() {
+        assert_eq!(caption_command(Caption::Restore, true), ViewportCommand::Fullscreen(false));
+        assert_eq!(caption_command(Caption::Restore, false), ViewportCommand::Maximized(false));
+        assert_eq!(caption_command(Caption::Maximize, false), ViewportCommand::Maximized(true));
+        assert_eq!(caption_command(Caption::Close, true), ViewportCommand::Close);
     }
 
     #[test]
