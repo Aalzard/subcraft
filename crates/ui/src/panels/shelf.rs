@@ -1497,7 +1497,9 @@ pub fn preset_order(presets: &[subcraft_app::brush_preset::BrushPreset], favorit
 fn preset_menu(resp: &egui::Response, p: &subcraft_app::brush_preset::BrushPreset, favorite: bool, has_library: bool) -> Option<PresetAction> {
     let mut action = None;
     let user = p.user_file.is_some();
-    resp.context_menu(|ui| {
+    // Every entry closes the menu itself: a click in the Rename field must not close it (issue
+    // #815: the name could only be typed after selecting some of it by dragging).
+    egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         ui.label(RichText::new(format!("{} · {}", p.name, if user { p.kind.label() } else { "built-in preset" })).small().color(theme::TEXT_FAINT()));
         ui.separator();
         if ui.add_enabled(user, egui::Button::new(format!("{}  Update from current tool", crate::icons::SAVE)))
@@ -1569,6 +1571,10 @@ pub fn apply_preset_action(state: &mut UiState, index: usize, action: PresetActi
         PresetAction::Update => state.session.update_preset(&lib, &preset, state.tool.preset_tool()).map(|(p, tip)| {
             if let Some(tip) = tip { state.library.alphas.push(tip); }
             let msg = format!("Updated {} \"{}\" from the current tool", p.kind.label(), p.name);
+            // The saved preset is the brush in use again: its Shelf tile and the header name it.
+            if state.active_preset.as_deref() == Some(p.name.as_str()) {
+                state.selected_brush = Some((p.name.clone(), state.session.brush.alpha_name.clone()));
+            }
             state.brush_presets[index] = p;
             msg
         }),
@@ -1578,12 +1584,22 @@ pub fn apply_preset_action(state: &mut UiState, index: usize, action: PresetActi
             if state.selected_brush.as_ref().is_some_and(|(n, _)| *n == preset.name) {
                 state.selected_brush = state.selected_brush.take().map(|(_, tip)| (p.name.clone(), tip));
             }
+            if state.active_preset.as_deref() == Some(preset.name.as_str()) {
+                state.active_preset = Some(p.name.clone());
+            }
             let msg = format!("Renamed \"{}\" to \"{}\"", preset.name, p.name);
             state.brush_presets[index] = p;
             msg
         }),
         PresetAction::Duplicate => bp::duplicate_brush_preset(&lib, &preset).map(|p| {
-            let msg = format!("Duplicated \"{}\" as \"{}\"", preset.name, p.name);
+            // The brush in use came from the original: the copy is what a change can be saved to.
+            let active = state.active_preset.as_deref() == Some(preset.name.as_str());
+            if active {
+                state.active_preset = Some(p.name.clone());
+                state.selected_brush = state.selected_brush.take().map(|(_, tip)| (p.name.clone(), tip));
+            }
+            let msg = format!("Duplicated \"{}\" as \"{}\"{}", preset.name, p.name,
+                if active { ": save brush changes into it with Save to preset in the Brush settings" } else { ": click it, change the brush, then right-click it › Update from current tool" });
             state.brush_presets.insert(index + 1, p);
             msg
         }),
@@ -1592,6 +1608,7 @@ pub fn apply_preset_action(state: &mut UiState, index: usize, action: PresetActi
                 state.favorites.remove(&key);
                 let _ = state.favorites.save(&lib);
                 state.brush_presets.remove(index);
+                if state.active_preset.as_deref() == Some(preset.name.as_str()) { state.active_preset = None; }
                 format!("Deleted preset \"{}\"", preset.name)
             }),
             None => Err("built-in presets cannot be deleted".into()),
@@ -2408,7 +2425,8 @@ fn saved_searches(state: &mut UiState, ui: &mut Ui, nav: &mut ShelfNav) {
                 nav.apply_query(&s.query);
                 nav.saved = Some(s.name.clone());
             }
-            resp.context_menu(|ui| {
+            // A click in the Rename field must not close the menu: every entry closes it itself.
+            egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                 if ui.button(tr("Create new tab")).clicked() {
                     open_tab = Some(i);
                     ui.close();
@@ -3407,5 +3425,103 @@ mod auto_update_tests {
         assert_eq!(super::update_every_label(0), "every few seconds");
         assert_eq!(super::update_every_label(1), "every minute");
         assert_eq!(super::update_every_label(15), "every 15 minutes");
+    }
+}
+
+#[cfg(test)]
+mod preset_menu_tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, pos2};
+
+    struct Harness {
+        ctx: egui::Context,
+        preset: subcraft_app::brush_preset::BrushPreset,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            // Debug builds then record each widget's label and type, to find the menu entries.
+            ctx.global_style_mut(|s| s.debug.show_interactive_widgets = true);
+            let mut preset = subcraft_app::brush_preset::builtin().remove(0);
+            preset.user_file = Some(std::path::PathBuf::from("Soft Airbrush.scbrush"));
+            Self { ctx, preset, time: 0.0 }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Option<PresetAction> {
+            self.time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let preset = self.preset.clone();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let resp = ui.put(egui::Rect::from_min_size(pos2(20.0, 20.0), egui::vec2(80.0, 80.0)), egui::Button::new("tile"));
+                action = preset_menu(&resp, &preset, false, true);
+            });
+            out.textures_delta.clear();
+            action
+        }
+
+        /// Centre of the widget whose label is `label` (or of the type `typ`), as last drawn.
+        fn find(&self, label: Option<&str>, typ: egui::WidgetType) -> Option<Pos2> {
+            self.ctx.viewport(|vp| {
+                let w = &vp.prev_pass.widgets;
+                w.layers().flat_map(|(_, ws)| ws.iter()).find(|r| {
+                    w.info(r.id).is_some_and(|i| i.typ == typ && label.is_none_or(|l| i.label.as_deref().is_some_and(|t| t.contains(l))))
+                }).map(|r| r.interact_rect.center())
+            })
+        }
+
+        fn click(&mut self, pos: Pos2, button: PointerButton) -> Option<PresetAction> {
+            let m = egui::Modifiers::NONE;
+            let mut a = self.frame(vec![Event::PointerMoved(pos)]);
+            a = a.or(self.frame(vec![Event::PointerButton { pos, button, pressed: true, modifiers: m }]));
+            a.or(self.frame(vec![Event::PointerButton { pos, button, pressed: false, modifiers: m }]))
+        }
+    }
+
+    /// Issue #815: a click in the Rename field closed the menu, so a name could only be typed
+    /// after dragging over some of the old one.
+    #[test]
+    fn clicking_the_rename_field_keeps_the_menu_open_and_renames() {
+        let mut h = Harness::new();
+        h.frame(vec![]);
+        h.click(pos2(60.0, 60.0), PointerButton::Secondary);
+        h.frame(vec![]);
+        let rename = h.find(Some("Rename"), egui::WidgetType::Button).expect("the menu is open");
+        // Hovering a submenu entry opens it.
+        for _ in 0..3 { h.frame(vec![Event::PointerMoved(rename)]); }
+        let field = h.find(None, egui::WidgetType::TextEdit).expect("the Rename submenu shows its field");
+        assert_eq!(h.click(field, PointerButton::Primary), None);
+        h.frame(vec![]);
+        assert!(h.find(None, egui::WidgetType::TextEdit).is_some(), "the click in the field left the menu open");
+        // Typed text goes into the field: select all, type, Enter.
+        let key = |key, modifiers| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        h.frame(vec![key(egui::Key::A, egui::Modifiers::COMMAND)]);
+        h.frame(vec![Event::Text("Wet Sponge".into())]);
+        let action = h.frame(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(action, Some(PresetAction::Rename("Wet Sponge".into())));
+        h.frame(vec![]);
+        h.frame(vec![]);
+        assert!(h.find(None, egui::WidgetType::TextEdit).is_none(), "renaming closes the menu");
+    }
+
+    /// A click outside the menu still closes it.
+    #[test]
+    fn a_click_outside_closes_the_preset_menu() {
+        let mut h = Harness::new();
+        h.frame(vec![]);
+        h.click(pos2(60.0, 60.0), PointerButton::Secondary);
+        h.frame(vec![]);
+        assert!(h.find(Some("Rename"), egui::WidgetType::Button).is_some());
+        h.click(pos2(700.0, 550.0), PointerButton::Primary);
+        h.frame(vec![]);
+        assert!(h.find(Some("Rename"), egui::WidgetType::Button).is_none());
     }
 }

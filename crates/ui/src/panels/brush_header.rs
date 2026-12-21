@@ -184,6 +184,7 @@ pub fn show(state: &mut UiState, ui: &mut Ui) {
                 }
                 ui.label(RichText::new("Material").small().color(theme::TEXT_DIM()));
             });
+            preset_changed_row(state, ui);
             if let Some(p) = pending {
                 loading_row(ui, p);
             } else {
@@ -224,10 +225,94 @@ mod material_preview_tests {
 }
 
 /// "Loading full resolution…" with a spinner, while a thumbnail stands in for the image.
+/// The preset the brush was loaded from, when the brush has changed since: a library preset
+/// offers Save to preset ("Update from current tool"), a built-in one says how to keep the
+/// change. Issue #815: a duplicated preset given a new alpha, size or flow lost it all on
+/// restart, as nothing said the preset file had not changed.
+pub fn changed_preset(state: &UiState) -> Option<(usize, bool)> {
+    let name = state.active_preset.as_deref()?;
+    let index = state.brush_presets.iter().position(|p| p.name == name)?;
+    let preset = &state.brush_presets[index];
+    state.session.differs_from_preset(preset).then_some((index, preset.user_file.is_some()))
+}
+
+fn preset_changed_row(state: &mut UiState, ui: &mut Ui) {
+    let Some((index, user)) = changed_preset(state) else { return };
+    let name = state.brush_presets[index].name.clone();
+    ui.add_space(2.0);
+    if !user {
+        hint(ui, &format!("Changed from the built-in preset \"{name}\": right-click in this panel › Create preset to keep it"));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(format!("Changed from \"{name}\"")).small().color(theme::TEXT_DIM()));
+        if ui.small_button(format!("{}  Save to preset", crate::icons::SAVE))
+            .on_hover_text("Write the current tip, settings and material into this preset's file (same as right-click it in the Shelf › Update from current tool)")
+            .clicked()
+        {
+            let now = ui.input(|i| i.time);
+            crate::panels::shelf::apply_preset_action(state, index, crate::panels::shelf::PresetAction::Update, now);
+        }
+    });
+}
+
 pub fn loading_row(ui: &mut Ui, progress: f32) {
     ui.horizontal_wrapped(|ui| {
         ui.add(egui::Spinner::new().size(12.0));
         let pct = if progress > 0.0 { format!(" {:.0}%", progress * 100.0) } else { String::new() };
         ui.label(RichText::new(format!("Loading full resolution…{pct} (painting uses the preview meanwhile)")).small().color(theme::TEXT_DIM()));
     });
+}
+
+#[cfg(test)]
+mod preset_save_tests {
+    use super::*;
+    use crate::panels::shelf::{PresetAction, apply_preset_action};
+
+    /// Issue #815: duplicate a preset, give it another alpha and size, and the brush header offers
+    /// to save that into the copy; saved, the file holds it and nothing is pending.
+    #[test]
+    fn a_changed_duplicate_offers_save_to_preset_and_saves_into_its_file() {
+        let dir = std::env::temp_dir().join(format!("subcraft-815-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = subcraft_app::assets::UserLibrary::new(dir.clone());
+        let mut s = UiState::new(subcraft_app::Session::new(subcraft_mesh::primitives::cube(1.0), 64), None).with_user_library(Some(lib));
+        if !s.brush_presets.iter().any(|p| p.name == "Dirt Grunge") {
+            s.brush_presets = subcraft_app::brush_preset::builtin();
+        }
+        let i = s.brush_presets.iter().position(|p| p.name == "Dirt Grunge").unwrap();
+        let grunge = s.brush_presets[i].clone();
+        s.select_shelf_brush(subcraft_app::brush_preset::ShelfBrush::Preset(&grunge), 0.0);
+        assert_eq!(changed_preset(&s), None, "just loaded");
+
+        // Changed first, duplicated after: the copy is what the change can be saved to.
+        s.session.brush.settings.size = 2.5;
+        assert_eq!(changed_preset(&s), Some((i, false)), "a built-in preset only says how to keep it");
+        apply_preset_action(&mut s, i, PresetAction::Duplicate, 0.0);
+        let copy = i + 1;
+        assert_eq!(s.brush_presets[copy].name, "Dirt Grunge copy");
+        assert_eq!(s.active_preset.as_deref(), Some("Dirt Grunge copy"));
+        assert_eq!(changed_preset(&s), Some((copy, true)));
+
+        // A new alpha from the alpha slot.
+        let splatter = s.library.alphas.iter().find(|a| a.name == "Splatter").cloned().unwrap();
+        s.session.set_brush_alpha(&splatter);
+        s.selected_brush = None;
+        assert_eq!(changed_preset(&s), Some((copy, true)));
+
+        apply_preset_action(&mut s, copy, PresetAction::Update, 0.0);
+        assert_eq!(changed_preset(&s), None, "saved");
+        assert_eq!(s.selected_brush.as_ref().map(|(n, _)| n.as_str()), Some("Dirt Grunge copy"), "the header names the preset again");
+        let file = s.brush_presets[copy].user_file.clone().unwrap();
+        let on_disk = subcraft_app::brush_preset::load_brush_preset(&file).unwrap();
+        assert_eq!(on_disk.tip.as_deref(), Some("Splatter"));
+        assert_eq!(on_disk.settings.size, 2.5);
+
+        // Renaming keeps the link; deleting drops it.
+        apply_preset_action(&mut s, copy, PresetAction::Rename("Wet Splatter".into()), 0.0);
+        assert_eq!(s.active_preset.as_deref(), Some("Wet Splatter"));
+        apply_preset_action(&mut s, copy, PresetAction::Delete, 0.0);
+        assert_eq!(s.active_preset, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
