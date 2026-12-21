@@ -6,16 +6,103 @@
 //!   macOS / Linux window-manager moves keep working) and double-click to maximize / restore,
 //! - resizing from the window edges and corners.
 //!
-//! `SUBCRAFT_NATIVE_TITLE_BAR=1` brings the OS frame back (for window managers that misbehave
-//! with undecorated windows); the custom buttons then hide.
+//! Settings > General > Title bar (issue #822) picks the buttons: all three, the close button
+//! only (as GNOME shows by default), or the system's own title bar, which brings the OS frame back
+//! and hides the custom buttons. `SUBCRAFT_NATIVE_TITLE_BAR=1` forces the system title bar (for
+//! window managers that misbehave with undecorated windows) whatever the setting says.
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use egui::{Color32, CursorIcon, Id, Pos2, Rect, ResizeDirection, Sense, Stroke, Ui, ViewportCommand, vec2};
+use serde::{Deserialize, Serialize};
 
 use crate::theme;
 
+/// Settings > General > Title bar: which window buttons the header shows, or the system's frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TitleBar {
+    /// SubCraft's header with minimize, maximize and close.
+    #[default]
+    AllButtons,
+    /// SubCraft's header with the close button only, as GNOME shows by default. Double-click on
+    /// the header still maximizes and restores.
+    CloseOnly,
+    /// The operating system's title bar and frame (its own buttons, set by the desktop).
+    System,
+}
+
+impl TitleBar {
+    pub const ALL: [TitleBar; 3] = [TitleBar::AllButtons, TitleBar::CloseOnly, TitleBar::System];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TitleBar::AllButtons => "Minimize, maximize and close",
+            TitleBar::CloseOnly => "Close button only",
+            TitleBar::System => "System title bar",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            TitleBar::AllButtons => "SubCraft's own title bar with all three window buttons.",
+            TitleBar::CloseOnly => "SubCraft's own title bar with only the close button, like GNOME. Double-click the empty part of the top bar to maximize or restore.",
+            TitleBar::System => "The title bar and buttons of your desktop (Windows, macOS, KDE, GNOME on X11), above SubCraft's top bar. GNOME on Wayland draws no title bars for apps, so a plain one is shown there: Close button only looks closer to GNOME.",
+        }
+    }
+
+    fn code(self) -> u8 {
+        self as u8
+    }
+
+    fn from_code(code: u8) -> Self {
+        Self::ALL.get(code as usize).copied().unwrap_or_default()
+    }
+}
+
+/// The title bar in force, set every frame from the preferences by [`follow`].
+static MODE: AtomicU8 = AtomicU8::new(0);
+
+/// `SUBCRAFT_NATIVE_TITLE_BAR=1`: the system title bar whatever the setting says.
+fn native_forced() -> bool {
+    std::env::var("SUBCRAFT_NATIVE_TITLE_BAR").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// The title bar in force (the setting, or the system one when the environment forces it).
+pub fn mode() -> TitleBar {
+    if native_forced() { TitleBar::System } else { TitleBar::from_code(MODE.load(Ordering::Relaxed)) }
+}
+
 /// Whether the main window runs without the OS title bar (the default).
 pub fn frameless() -> bool {
-    !std::env::var("SUBCRAFT_NATIVE_TITLE_BAR").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    mode() != TitleBar::System
+}
+
+/// Apply Settings > General > Title bar: turns the OS frame on or off when the choice changes
+/// (the window starts frameless, so a saved "System title bar" takes effect on the first frame).
+/// Returns whether the frame was switched.
+pub fn follow(ctx: &egui::Context, wanted: TitleBar) -> bool {
+    let before = TitleBar::from_code(MODE.swap(wanted.code(), Ordering::Relaxed));
+    if native_forced() {
+        return false;
+    }
+    let Some(decorations) = frame_switch(before, wanted) else { return false };
+    ctx.send_viewport_cmd(ViewportCommand::Decorations(decorations));
+    true
+}
+
+/// The OS frame to turn on (`true`) or off when the setting goes from `before` to `wanted`; `None`
+/// keeps it (moving between the two custom bars keeps the window frameless).
+fn frame_switch(before: TitleBar, wanted: TitleBar) -> Option<bool> {
+    ((before == TitleBar::System) != (wanted == TitleBar::System)).then_some(wanted == TitleBar::System)
+}
+
+/// The caption buttons the header shows, right to left (close first).
+pub fn buttons(mode: TitleBar, maximized: bool) -> Vec<Caption> {
+    match mode {
+        TitleBar::AllButtons => vec![Caption::Close, if maximized { Caption::Restore } else { Caption::Maximize }, Caption::Minimize],
+        TitleBar::CloseOnly => vec![Caption::Close],
+        TitleBar::System => Vec::new(),
+    }
 }
 
 /// Width of one caption button (Windows uses 46 px).
@@ -48,12 +135,12 @@ impl Caption {
     }
 }
 
-/// The three caption buttons, drawn right to left (close first) into a right-to-left layout that
-/// fills the header's height. Clicking them sends the matching viewport command.
+/// The caption buttons of the title bar setting, drawn right to left (close first) into a
+/// right-to-left layout that fills the header's height. Clicking them sends the matching viewport command.
 pub fn caption_buttons(ui: &mut Ui) {
     let max = maximized(ui);
     let height = ui.available_height();
-    for kind in [Caption::Close, if max { Caption::Restore } else { Caption::Maximize }, Caption::Minimize] {
+    for kind in buttons(mode(), max) {
         let (rect, response) = ui.allocate_exact_size(vec2(BUTTON_WIDTH, height), Sense::click());
         let response = response.on_hover_text(kind.tooltip());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, kind.tooltip()));
@@ -199,6 +286,36 @@ mod tests {
     fn caption_buttons_name_their_action() {
         assert_eq!(Caption::Close.tooltip(), "Close");
         assert_eq!(Caption::Restore.tooltip(), "Restore down");
+    }
+
+    #[test]
+    fn title_bar_setting_picks_the_buttons() {
+        use Caption::*;
+        assert_eq!(buttons(TitleBar::AllButtons, false), vec![Close, Maximize, Minimize]);
+        assert_eq!(buttons(TitleBar::AllButtons, true), vec![Close, Restore, Minimize]);
+        assert_eq!(buttons(TitleBar::CloseOnly, false), vec![Close], "GNOME style: close only (issue #822)");
+        assert_eq!(buttons(TitleBar::CloseOnly, true), vec![Close]);
+        assert!(buttons(TitleBar::System, false).is_empty(), "the system frame has its own buttons");
+        for t in TitleBar::ALL {
+            assert_eq!(TitleBar::from_code(t.code()), t);
+        }
+        assert_eq!(TitleBar::default(), TitleBar::AllButtons, "unchanged for existing users");
+    }
+
+    /// Switching to and from the system title bar turns the OS frame on and off; moving between
+    /// the two custom bars keeps the window frameless.
+    #[test]
+    fn title_bar_setting_switches_the_os_frame() {
+        use TitleBar::*;
+        assert_eq!(frame_switch(AllButtons, CloseOnly), None, "both custom bars are frameless");
+        assert_eq!(frame_switch(CloseOnly, AllButtons), None);
+        assert_eq!(frame_switch(AllButtons, System), Some(true));
+        assert_eq!(frame_switch(CloseOnly, System), Some(true));
+        assert_eq!(frame_switch(System, System), None, "no command while it stays the same");
+        assert_eq!(frame_switch(System, CloseOnly), Some(false));
+        // The window starts frameless and MODE starts at the default, so a saved System bar
+        // switches the frame on in the first frame.
+        assert_eq!(TitleBar::from_code(0), AllButtons);
     }
 
     #[test]
