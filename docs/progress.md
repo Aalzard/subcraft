@@ -1,6 +1,6 @@
 # SubCraft — implementation progress
 
-Last updated: 2026-12-18 (0.8.3 release: batch changelog and progress notes)
+Last updated: 2026-12-21 (0.8.4 release: batch changelog and progress notes)
 
 ## Decisions
 
@@ -6512,4 +6512,25 @@ entries in `Cargo.lock`). Project schema unchanged (21).
   `the_stencil_header_shows_it_is_on_and_clears_it_while_closed`. Main CI green at 33117e2.
 * Not checked on real hardware: touch gestures on a real touchscreen, the colour picker clicked through in the
   real app.
+* Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
+
+## Release 0.8.4 (2026-12-21, branch `claude/release-0.8.4`)
+
+Batch update, as for 0.8.3: this entry lists what merged after the v0.8.3 tag (#813 to #823) and how each part
+was checked, taken from the PR descriptions. The user-facing list is the 0.8.4 section of `CHANGELOG.md`; release
+notes are `docs/release-notes-0.8.4.md`. Version bumped to 0.8.4 (workspace `Cargo.toml` + the 20 workspace
+entries in `Cargo.lock`). Project schema unchanged (21).
+
+* Merged: #813 (UV padding built tile by tile, no RAM spike on 8K sets), #816 (Edit in PhotoCraft finds the
+  installed PhotoCraft, asks once otherwise), #817 (Windows: a mouse sent as WM_POINTER is no longer a finger,
+  issue #814), #820 and #821 (brush preset Rename field, Save to preset, a preset made from a changed built-in
+  becomes active, issue #815), #819 (`prop_row_reset` marks dropdown picks changed: mask Fill Pattern, Non-uniform
+  Blur map, Color Match source mode, issue #818), #823 (Settings > General > Title bar: all buttons, close only,
+  system title bar, issue #822).
+* Checks from the PRs: `mask_fill_pattern_dropdown_changes_the_pattern` (fails on 8ca924d with no edit sent) and a
+  real-app Xvfb run of the #818 steps (black mask > Fill > Procedural > Pattern Scratches sticks);
+  `title_bar_setting_picks_the_buttons`, `title_bar_setting_switches_the_os_frame` and a real-app Xvfb + openbox run
+  of all three title bar modes, live and after a restart; the #813, #815, #816 and #817 tests listed in their PRs.
+* Not checked on real hardware: #814 on a real Windows pointer device, System title bar on GNOME Wayland (winit's
+  fallback frame, documented in the tooltip).
 * Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).

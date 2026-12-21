@@ -3,6 +3,22 @@
 What changed in SubCraft, newest first. Download the latest build from the
 [Releases page](https://github.com/Aalzard/subcraft/releases/latest).
 
+## 0.8.4 - 2026-12-21
+
+Same project schema as 0.8.0 to 0.8.3 (21).
+
+### Added
+- Settings > General > Title bar: keep all window buttons, show the close button only (GNOME style), or use the system title bar. Applies at once, no restart (issue #822).
+
+### Changed
+- Edit in PhotoCraft finds PhotoCraft where its installer puts it (it said "not installed" on normal Windows installs), and asks where it is once if it still can't.
+
+### Fixed
+- Windows: the brush paints again and mouse buttons no longer all orbit the view when the mouse arrives as pointer input (issue #814).
+- Mask Fill effect: the Pattern dropdown with Procedural on was stuck on Clouds. Non-uniform Blur's Blur map and Color Match's Source Color Mode dropdowns had the same bug (issue #818).
+- Brush presets: the Rename field no longer closes when clicked, the brush header offers Save to preset when the brush changed since a preset was loaded, and a preset created from a changed built-in becomes the active preset (issue #815).
+- Opening a project no longer spikes RAM (up to ~600 MB per 8K texture set) while the viewport UV padding is built.
+
 ## 0.8.3 - 2026-12-18
 
 Same project schema as 0.8.0 to 0.8.2 (21).
