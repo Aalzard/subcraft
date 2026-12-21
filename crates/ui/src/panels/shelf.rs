@@ -1584,8 +1584,9 @@ pub fn apply_preset_action(state: &mut UiState, index: usize, action: PresetActi
             if state.selected_brush.as_ref().is_some_and(|(n, _)| *n == preset.name) {
                 state.selected_brush = state.selected_brush.take().map(|(_, tip)| (p.name.clone(), tip));
             }
-            if state.active_preset.as_deref() == Some(preset.name.as_str()) {
+            if state.active_preset.as_deref() == Some(preset.name.as_str()) && state.active_preset_file == preset.user_file {
                 state.active_preset = Some(p.name.clone());
+                state.active_preset_file = p.user_file.clone();
             }
             let msg = format!("Renamed \"{}\" to \"{}\"", preset.name, p.name);
             state.brush_presets[index] = p;
@@ -1593,9 +1594,10 @@ pub fn apply_preset_action(state: &mut UiState, index: usize, action: PresetActi
         }),
         PresetAction::Duplicate => bp::duplicate_brush_preset(&lib, &preset).map(|p| {
             // The brush in use came from the original: the copy is what a change can be saved to.
-            let active = state.active_preset.as_deref() == Some(preset.name.as_str());
+            let active = state.active_preset.as_deref() == Some(preset.name.as_str()) && state.active_preset_file == preset.user_file;
             if active {
                 state.active_preset = Some(p.name.clone());
+                state.active_preset_file = p.user_file.clone();
                 state.selected_brush = state.selected_brush.take().map(|(_, tip)| (p.name.clone(), tip));
             }
             let msg = format!("Duplicated \"{}\" as \"{}\"{}", preset.name, p.name,
@@ -1608,7 +1610,7 @@ pub fn apply_preset_action(state: &mut UiState, index: usize, action: PresetActi
                 state.favorites.remove(&key);
                 let _ = state.favorites.save(&lib);
                 state.brush_presets.remove(index);
-                if state.active_preset.as_deref() == Some(preset.name.as_str()) { state.active_preset = None; }
+                if state.active_preset_file.as_ref() == Some(file) { state.active_preset = None; state.active_preset_file = None; }
                 format!("Deleted preset \"{}\"", preset.name)
             }),
             None => Err("built-in presets cannot be deleted".into()),

@@ -231,7 +231,7 @@ mod material_preview_tests {
 /// restart, as nothing said the preset file had not changed.
 pub fn changed_preset(state: &UiState) -> Option<(usize, bool)> {
     let name = state.active_preset.as_deref()?;
-    let index = state.brush_presets.iter().position(|p| p.name == name)?;
+    let index = state.brush_presets.iter().position(|p| p.name == name && p.user_file == state.active_preset_file)?;
     let preset = &state.brush_presets[index];
     state.session.differs_from_preset(preset).then_some((index, preset.user_file.is_some()))
 }
@@ -313,6 +313,40 @@ mod preset_save_tests {
         assert_eq!(s.active_preset.as_deref(), Some("Wet Splatter"));
         apply_preset_action(&mut s, copy, PresetAction::Delete, 0.0);
         assert_eq!(s.active_preset, None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The hint on a changed built-in says "Create preset to keep it". The created preset takes
+    /// the built-in's name; it used to leave the brush tied to the built-in, so the hint stayed
+    /// and a later change never offered Save to preset.
+    #[test]
+    fn a_preset_created_from_a_changed_built_in_takes_over() {
+        let dir = std::env::temp_dir().join(format!("subcraft-815-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lib = subcraft_app::assets::UserLibrary::new(dir.clone());
+        let mut s = UiState::new(subcraft_app::Session::new(subcraft_mesh::primitives::cube(1.0), 64), None).with_user_library(Some(lib));
+        if !s.brush_presets.iter().any(|p| p.name == "Dirt Grunge") {
+            s.brush_presets = subcraft_app::brush_preset::builtin();
+        }
+        let i = s.brush_presets.iter().position(|p| p.name == "Dirt Grunge").unwrap();
+        let grunge = s.brush_presets[i].clone();
+        s.select_shelf_brush(subcraft_app::brush_preset::ShelfBrush::Preset(&grunge), 0.0);
+        s.session.brush.settings.size = 2.5;
+        assert_eq!(changed_preset(&s), Some((i, false)));
+
+        crate::panels::brush::create_preset(&mut s, subcraft_app::brush_preset::PresetKind::Brush, 0.0);
+        let mine = s.brush_presets.len() - 1;
+        assert!(s.brush_presets[mine].user_file.is_some());
+        assert_eq!(s.brush_presets[mine].name, "Dirt Grunge", "same name as the built-in");
+        assert_eq!(changed_preset(&s), None, "the new preset is the brush in use, no hint left");
+
+        s.session.brush.settings.size = 4.0;
+        assert_eq!(changed_preset(&s), Some((mine, true)), "Save to preset targets the new file, not the built-in");
+
+        // Loading the built-in again ties the brush back to the built-in, even with the same name.
+        s.select_shelf_brush(subcraft_app::brush_preset::ShelfBrush::Preset(&grunge), 0.0);
+        s.session.brush.settings.size = 3.0;
+        assert_eq!(changed_preset(&s), Some((i, false)));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -31,6 +31,10 @@ pub fn create_preset(state: &mut UiState, kind: PresetKind, now: f64) {
         Ok((p, tip)) => {
             if let Some(tip) = tip { state.library.alphas.push(tip); }
             state.set_status(format!("Created {} \"{}\": it is in Shelf › Brushes (right-click it to rename or update)", kind.label(), p.name), now);
+            // The brush in use now matches the new preset: later changes can be saved into it
+            // (issue #815; it used to stay tied to the built-in it came from).
+            state.active_preset = Some(p.name.clone());
+            state.active_preset_file = p.user_file.clone();
             state.brush_presets.push(p);
             state.preset_name.clear();
         }
