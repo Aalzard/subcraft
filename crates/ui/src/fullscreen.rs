@@ -22,6 +22,8 @@ pub struct Fullscreen {
     pub hint_until: f64,
     /// The window was maximized when fullscreen started and is maximized again when it ends.
     pub restore_maximized: bool,
+    /// The window's state at startup has been checked (see [`Fullscreen::startup`]).
+    pub startup_checked: bool,
 }
 
 /// Seconds the leave hint stays up after Immersive mode starts.
@@ -51,6 +53,17 @@ impl Fullscreen {
         (fullscreen != self.was_fullscreen).then_some(self.was_fullscreen)
     }
 
+    /// The first frame that knows the window state: a window the last session left fullscreen
+    /// (F11) opens maximized instead. The saved window state brings fullscreen back at launch,
+    /// where it looked like a maximized window whose Maximize button and edges did nothing.
+    pub fn startup(&mut self, fullscreen: Option<bool>) -> Vec<egui::ViewportCommand> {
+        let Some(fullscreen) = fullscreen else { return Vec::new() };
+        if std::mem::replace(&mut self.startup_checked, true) || !fullscreen || self.request.is_some() || self.immersive {
+            return Vec::new();
+        }
+        vec![egui::ViewportCommand::Fullscreen(false), egui::ViewportCommand::Maximized(true)]
+    }
+
     /// The window commands that turn fullscreen `on` or off for a window that is `maximized`
     /// now. With `unmaximize` set, a maximized window is restored before going fullscreen and
     /// maximized again after: winit keeps a maximized frameless window on Windows inside the
@@ -75,6 +88,9 @@ fn unmaximize_for_fullscreen() -> bool {
 
 /// Run the pending request and draw the leave hint.
 pub fn update(state: &mut crate::state::UiState, ctx: &egui::Context, now: f64) {
+    for command in state.fullscreen.startup(ctx.input(|i| i.viewport().fullscreen)) {
+        ctx.send_viewport_cmd(command);
+    }
     let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
     if let Some(on) = state.fullscreen.apply(fullscreen, now) {
         for command in state.fullscreen.commands(on, maximized, unmaximize_for_fullscreen()) {
@@ -96,6 +112,18 @@ pub fn update(state: &mut crate::state::UiState, ctx: &egui::Context, now: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_restored_fullscreen_opens_maximized_once() {
+        use egui::ViewportCommand::{Fullscreen as Full, Maximized};
+        let mut f = Fullscreen::default();
+        assert!(f.startup(None).is_empty(), "window state not known yet");
+        assert_eq!(f.startup(Some(true)), vec![Full(false), Maximized(true)]);
+        assert!(f.startup(Some(true)).is_empty(), "only at startup: F11 later stays fullscreen");
+        let mut f = Fullscreen::default();
+        assert!(f.startup(Some(false)).is_empty());
+        assert!(f.startup(Some(true)).is_empty(), "checked once, on the first known state");
+    }
 
     #[test]
     fn f11_toggles_fullscreen() {
