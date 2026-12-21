@@ -2629,6 +2629,8 @@ impl eframe::App for SubcraftApp {
         self.state.note_tool();
         self.state.recovery.prefs.apply_ui_size(&ctx);
         theme::follow_touch(&ctx, self.state.recovery.prefs.touch_friendly);
+        // Settings > General > Title bar (issue #822): turns the OS frame on or off on a change.
+        crate::window_frame::follow(&ctx, self.state.recovery.prefs.title_bar);
         // Settings > General > Theme applies on the next frame.
         theme::follow(&ctx, shown_theme(self.state.recovery.prefs.theme, self.launch_theme));
         theme::follow_accent(&ctx, self.state.recovery.prefs.accent_color);

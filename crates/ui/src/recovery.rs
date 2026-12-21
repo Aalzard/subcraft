@@ -90,6 +90,8 @@ pub struct Preferences {
     pub touch_mode: crate::touch::TouchMode,
     /// Touch-friendly controls: larger buttons, sliders, scroll bars and spacing.
     pub touch_friendly: bool,
+    /// Which window buttons the top bar shows, or the system's title bar (issue #822).
+    pub title_bar: crate::window_frame::TitleBar,
     /// Orbit around the point of the model under the cursor (as Painter does) instead of the
     /// centre of the view.
     pub orbit_around_cursor: bool,
@@ -202,6 +204,7 @@ impl Default for Preferences {
             tablet_api: Default::default(),
             touch_mode: Default::default(),
             touch_friendly: false,
+            title_bar: Default::default(),
             orbit_around_cursor: true,
             camera_speed: Default::default(),
             materials_pack: String::new(),
@@ -478,6 +481,7 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
             .on_hover_text(tr("Colours of the panels and controls. The 3D view background is set under Background color."));
         });
         accent_color_row(ui, &mut rec.prefs.accent_color, theme::current());
+        title_bar_row(ui, &mut rec.prefs);
         ui.horizontal(|ui| {
             let l = crate::reset_row::label(ui, tr("UI size"));
             ui.spacing_mut().slider_width = 155.0;
@@ -677,6 +681,23 @@ fn tablet_api_row(ui: &mut egui::Ui, p: &mut Preferences, status: Option<&str>) 
     if let Some(status) = status {
         ui.label(RichText::new(status).small().color(TEXT_DIM()));
     }
+}
+
+/// Title bar (issue #822): all window buttons, the close button only (GNOME style) or the system's
+/// own title bar. Disabled while `SUBCRAFT_NATIVE_TITLE_BAR=1` forces the system one.
+fn title_bar_row(ui: &mut egui::Ui, p: &mut Preferences) {
+    let forced = std::env::var("SUBCRAFT_NATIVE_TITLE_BAR").is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    ui.horizontal(|ui| {
+        let l = crate::reset_row::label(ui, tr("Title bar"));
+        ui.add_enabled_ui(!forced, |ui| {
+            let r = egui::ComboBox::from_id_salt("title_bar").selected_text(tr(p.title_bar.label())).show_ui(ui, |ui| {
+                for bar in crate::window_frame::TitleBar::ALL {
+                    ui.selectable_value(&mut p.title_bar, bar, tr(bar.label())).on_hover_text(tr(bar.tip()));
+                }
+            }).response.on_hover_text(tr(p.title_bar.tip()));
+            crate::reset_row::reset(ui, &l, &r, &mut p.title_bar, &PREF_DEFAULTS.title_bar);
+        }).response.on_disabled_hover_text(tr("SUBCRAFT_NATIVE_TITLE_BAR is set, so the system title bar is used."));
+    });
 }
 
 /// Touch input (what fingers do) and Touch-friendly controls (issue #805).
