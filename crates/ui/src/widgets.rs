@@ -185,8 +185,15 @@ fn prop_row_labelled<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R
 /// before the label while it differs, Ctrl+click on the label or the control, right-click on the label.
 /// `add` draws the control for the value and returns its response; on a reset the value is set to
 /// `default` and the returned response is marked changed, so callers that test `changed()` see it.
+/// The response is also marked changed whenever `add` changed the value: a dropdown's
+/// `ComboBox::show_ui(..).response` is the closed button, which egui never marks changed when an
+/// item is picked (issue #818: the mask Fill's Pattern stayed on Clouds).
 pub fn prop_row_reset<T: PartialEq + Clone>(ui: &mut Ui, label: &str, value: &mut T, default: T, add: impl FnOnce(&mut Ui, &mut T) -> Response) -> Response {
+    let before = value.clone();
     let (l, mut r) = prop_row_labelled(ui, label, |ui| add(ui, value));
+    if *value != before {
+        r.mark_changed();
+    }
     if crate::reset_row::reset(ui, l.as_ref().unwrap_or(&r), &r, value, &default) {
         r.mark_changed();
     }
