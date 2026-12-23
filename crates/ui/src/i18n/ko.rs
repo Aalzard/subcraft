@@ -1244,6 +1244,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Catch up at the end", "끝에서 따라잡기"),
     ("Follow speed", "속도 따르기"),
     ("Full smoothing on slow, shaky movement; little on fast sweeps", "느리고 떨리는 움직임에는 최대 보정, 빠른 획에는 약하게"),
+    ("Stabilizer: steadies shaky mouse or pen strokes. Click to choose how much", "손떨림 보정: 흔들리는 마우스나 펜 스트로크를 안정시킵니다. 클릭하여 강도를 선택하세요"),
     ("Stabilizer", "손떨림 보정"),
     ("When you lift the pen, the brush finishes the line to where the cursor stopped", "펜을 떼면 브러시가 커서가 멈춘 곳까지 선을 마무리합니다"),
     ("Next UDIM tile", "다음 UDIM 타일"),

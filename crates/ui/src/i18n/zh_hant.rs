@@ -1244,6 +1244,7 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Catch up at the end", "結束時追上"),
     ("Follow speed", "依速度調整"),
     ("Full smoothing on slow, shaky movement; little on fast sweeps", "緩慢抖動的移動完全平滑；快速揮動時少量平滑"),
+    ("Stabilizer: steadies shaky mouse or pen strokes. Click to choose how much", "防手震：讓抖動的滑鼠或筆的筆觸更平穩。按一下選擇強度"),
     ("Stabilizer", "防手震"),
     ("When you lift the pen, the brush finishes the line to where the cursor stopped", "抬起筆時，筆刷會把線畫完到游標停下的位置"),
     ("Next UDIM tile", "下一個 UDIM 圖塊"),

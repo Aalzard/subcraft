@@ -26,6 +26,7 @@ pub(crate) fn show(
     // stroke options and the brush values of the active tool.
     ui.spacing_mut().item_spacing.x = 9.0;
     stroke_options(ui, options, view);
+    stabilizer_button(ui, options, shows_stabilizer_label(width));
     // Its own button where the row has room; always in the symmetry settings menu as well.
     if shows_display_button(width) {
         display_menu(ui, view);
@@ -153,9 +154,15 @@ pub(crate) const FULL_MIN_WIDTH: f32 = 640.0;
 
 /// Spacing and the lazy mouse Distance sit on the bar where there is room for them: on the
 /// brush bar's own row from 900 points, and beside the view controls from 1400. Elsewhere they
-/// are in the Properties (Spacing) and in the symmetry settings menu (Distance).
+/// are in the Properties (Spacing) and in the stabilizer menu (Distance).
 pub(crate) fn shows_spacing_and_distance(width: f32) -> bool {
     (900.0..crate::viewport_bar::INLINE_MIN_WIDTH).contains(&width) || width >= 1400.0
+}
+
+/// The stabilizer button shows its name and preset on the brush bar's own row (from the width
+/// with every brush value) and beside the view controls from 1400 points; elsewhere an icon.
+pub(crate) fn shows_stabilizer_label(width: f32) -> bool {
+    (FULL_MIN_WIDTH..crate::viewport_bar::INLINE_MIN_WIDTH).contains(&width) || width >= 1400.0
 }
 
 /// Lazy mouse distance the button switches on when none was used before (the D shortcut's value).
@@ -273,8 +280,6 @@ fn stroke_options(ui: &mut Ui, options: &mut StrokeOptions, view: &mut crate::vi
             radial_options(ui, options);
             symmetry_display(ui, view);
             ui.separator();
-            stabilizer(ui, options);
-            ui.separator();
             display_options(ui, view);
         });
     let toggle = widgets::icon_toggle(ui, icons::CURVE, lazy, if lazy { "Lazy mouse is on · click to switch it off (D)" } else { "Lazy mouse is off · click to switch it on (D)" });
@@ -283,6 +288,56 @@ fn stroke_options(ui: &mut Ui, options: &mut StrokeOptions, view: &mut crate::vi
         toggle_lazy(options, &mut saved_lazy);
     }
     ui.data_mut(|d| d.insert_temp(saved_id, (saved_symmetry, saved_lazy)));
+}
+
+/// The stabilizer's own button and menu. With room (`labelled`) it reads "Stabilizer" and the
+/// preset in use; elsewhere it is an icon. Lit while anything steadies the stroke.
+fn stabilizer_button(ui: &mut Ui, options: &mut StrokeOptions, labelled: bool) {
+    let on = stabilizer_on(options);
+    let preset = stabilizer_preset(options).unwrap_or("Custom");
+    let response = if labelled {
+        let font = theme::font(11.5);
+        let label = ui.painter().layout_no_wrap(crate::i18n::tr("Stabilizer").into(), font.clone(), TEXT_DIM());
+        let value = ui.painter().layout_no_wrap(preset.into(), font.clone(), if on { ACCENT() } else { TEXT() });
+        // Room for the longest preset name, so the row doesn't jump when it changes.
+        let widest = STABILIZER_PRESETS.iter().map(|p| p.0).chain(["Custom"])
+            .map(|name| ui.painter().layout_no_wrap(name.into(), font.clone(), TEXT()).size().x)
+            .fold(0.0, f32::max);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(label.size().x + 5.0 + widest + 14.0, 26.0), egui::Sense::click());
+        let caret = if response.hovered() { ACCENT() } else { TEXT_DIM() };
+        let painter = ui.painter();
+        let x = rect.left() + label.size().x + 5.0;
+        painter.galley(egui::pos2(rect.left(), rect.center().y - label.size().y / 2.0), label, TEXT_DIM());
+        painter.galley(egui::pos2(x, rect.center().y - value.size().y / 2.0), value, TEXT());
+        painter.text(egui::pos2(rect.right() - 5.0, rect.center().y), egui::Align2::CENTER_CENTER, icons::CARET_DOWN, theme::font(10.0), caret);
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        // Drawn here (the icon font has none for it): a shaky line that turns smooth.
+        let response = widgets::icon_toggle(ui, "", on, "");
+        let color = if on { ACCENT() } else if response.hovered() { TEXT() } else { TEXT_DIM() };
+        let points = STABILIZER_ICON.iter().map(|&(x, y)| response.rect.center() + egui::vec2(x, y)).collect();
+        ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.5, color)));
+        response
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Stabilizer {preset}")));
+    let response = response.on_hover_text(crate::i18n::tr("Stabilizer: steadies shaky mouse or pen strokes. Click to choose how much"));
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(220.0);
+            stabilizer(ui, options);
+        });
+}
+
+/// The stabilizer icon's line, in points from the button's centre.
+const STABILIZER_ICON: [(f32, f32); 13] = [
+    (-8.0, 1.0), (-6.5, -3.5), (-5.0, 3.0), (-3.5, -3.0), (-2.0, 2.0),
+    (-0.5, 3.6), (1.0, 3.9), (2.5, 2.8), (3.8, 0.6), (5.0, -1.6), (6.2, -3.0), (7.4, -3.6), (8.5, -3.6),
+];
+
+/// Whether any stabilizer setting changes the stroke.
+fn stabilizer_on(options: &StrokeOptions) -> bool {
+    options.smoothing > 0.0 || options.lazy_distance_px > 0.0 || options.post_smoothing > 0.0
 }
 
 /// Painter's brush display menu: the brush preview style under the cursor and the pen pressure
@@ -665,6 +720,13 @@ mod tests {
     }
 
     #[test]
+    fn the_stabilizer_is_named_where_the_row_has_room() {
+        for (width, shown) in [(300.0, false), (640.0, true), (1100.0, true), (1200.0, false), (1400.0, true)] {
+            assert_eq!(shows_stabilizer_label(width), shown, "{width}");
+        }
+    }
+
+    #[test]
     fn the_display_button_shows_only_on_wide_rows() {
         for (width, shown) in [(300.0, false), (1100.0, false), (1399.0, false), (1400.0, true), (2000.0, true)] {
             assert_eq!(shows_display_button(width), shown, "{width}");
@@ -709,7 +771,7 @@ pub(crate) fn stabilizer_preset(options: &StrokeOptions) -> Option<&'static str>
         && options.catch_up == p.3 && options.adaptive_smoothing == p.4).map(|p| p.0)
 }
 
-/// Stabilizer settings in the stroke options menu: presets, smoothing, lazy mouse,
+/// Settings in the stabilizer button's menu: presets, smoothing, lazy mouse,
 /// post-smoothing, catch-up.
 fn stabilizer(ui: &mut Ui, options: &mut StrokeOptions) {
     ui.label(RichText::new(crate::i18n::tr("Stabilizer")).color(TEXT_DIM()));
@@ -759,6 +821,10 @@ mod stabilizer_tests {
             assert_eq!(stabilizer_preset(&o), Some(p.0));
         }
         assert_eq!(stabilizer_preset(&StrokeOptions::default()), Some("Off"), "the default is Off");
+        assert!(!stabilizer_on(&StrokeOptions::default()), "the button is not lit");
+        for lit in [StrokeOptions { smoothing: 0.4, ..Default::default() }, StrokeOptions { lazy_distance_px: 20.0, ..Default::default() }, StrokeOptions { post_smoothing: 0.5, ..Default::default() }] {
+            assert!(stabilizer_on(&lit));
+        }
         assert_eq!(stabilizer_preset(&StrokeOptions { smoothing: 0.5, ..Default::default() }), None);
     }
 }
