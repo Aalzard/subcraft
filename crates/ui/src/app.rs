@@ -2687,6 +2687,7 @@ impl eframe::App for SubcraftApp {
         crate::pen::keyboard(&mut self.state, &ctx, ctx.input(|i| i.time));
         self.shortcuts(&ctx);
         self.state.session.default_uv_scale = self.state.recovery.prefs.default_uv_scale;
+        self.state.session.auto_paint_layer = self.state.recovery.prefs.auto_paint_layer;
         if ctx.input(|i| i.pointer.any_released()) {
             let _ = self.state.session.execute(Command::Seal);
         }

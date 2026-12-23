@@ -348,6 +348,9 @@ pub struct Session {
     pub brush: BrushState,
     /// Settings > General > Default UV scale for materials: the UV tiling of new fill layers.
     pub default_uv_scale: f32,
+    /// Settings > General > Add a paint layer when painting on another kind of layer: see
+    /// [`Session::ensure_paint_layer`]. Off: such a stroke is refused.
+    pub auto_paint_layer: bool,
     stroke: Option<ActiveStroke>,
     /// The last finished paint / erase stroke (see [`Session::set_continue_stroke`]).
     last_stroke: Option<LastStroke>,
@@ -492,6 +495,7 @@ impl Session {
                 fill_blend: subcraft_doc::BlendMode::Normal,
                 channels_off: Default::default(),
             },
+            auto_paint_layer: true,
             stroke: None,
             last_stroke: None,
             continue_stroke: false,
@@ -3210,9 +3214,10 @@ impl Session {
     /// Before a paint stroke on layer content: if the selection cannot take paint (a fill layer,
     /// a folder, or nothing selected), add a paint layer above it and select it, so the brush
     /// always draws (a fill layer's material stays as it is). Mask strokes, erasing and layers
-    /// that already take paint are left alone. Returns the new layer's name when one was added.
+    /// that already take paint are left alone, and so is everything while
+    /// [`Session::auto_paint_layer`] is off. Returns the new layer's name when one was added.
     pub fn ensure_paint_layer(&mut self) -> Option<String> {
-        if self.brush.target != PaintTarget::Content || self.brush.mode == StrokeMode::Erase || self.quick_mask_editing() {
+        if !self.auto_paint_layer || self.brush.target != PaintTarget::Content || self.brush.mode == StrokeMode::Erase || self.quick_mask_editing() {
             return None;
         }
         // A clone stroke without a source fails to start; it must not leave a new empty layer and
@@ -3284,9 +3289,9 @@ impl Session {
     /// Why a `mode` stroke started now on the selected layer would be refused (an instance, a
     /// missing mask or paint effect, no enabled channel...), or `None` when it paints. A paint,
     /// clone or smudge stroke on the layer content of a fill, folder, path or text layer is not
-    /// refused: it paints on a new paint layer ([`Session::ensure_paint_layer`]). Cheap: for the
-    /// brush cursor (Painter's fill layer cursor). The clone source is not checked (Ctrl+click
-    /// sets it).
+    /// refused: it paints on a new paint layer ([`Session::ensure_paint_layer`]), unless
+    /// [`Session::auto_paint_layer`] is off. Cheap: for the brush cursor (Painter's fill layer
+    /// cursor). The clone source is not checked (Ctrl+click sets it).
     pub fn stroke_blocker(&self, mode: StrokeMode) -> Option<PaintError> {
         if self.quick_mask_editing() {
             return None;
@@ -3296,13 +3301,15 @@ impl Session {
             return Some(PaintError::LayerHidden);
         }
         let paintable = self.selected_layer().is_some_and(|l| matches!(&l.content, subcraft_doc::LayerContent::Paint(p) if p.path.is_none() && p.text.is_none()));
-        if self.brush.target == PaintTarget::Content && mode != StrokeMode::Erase && !paintable {
+        if self.brush.target == PaintTarget::Content && mode != StrokeMode::Erase && !paintable && self.auto_paint_layer {
             // A new paint layer takes the stroke: only the brush channels can stop it.
             let ts = self.selected_texture_set();
             let any = self.brush.material.channels.iter().any(|(k, c)| c.enabled && ts.has_channel(*k));
             return (!any && self.stroke_stamp().is_none()).then_some(PaintError::NothingToPaint);
         }
-        let Some(layer) = self.selection.layer else { return Some(PaintError::LayerNotFound) };
+        let Some(layer) = self.selection.layer else {
+            return Some(if self.brush.target == PaintTarget::Content { PaintError::NotAPaintLayer } else { PaintError::LayerNotFound });
+        };
         if self.instance_locked(layer) {
             return Some(PaintError::Instance);
         }
@@ -3340,6 +3347,12 @@ impl Session {
             return Err(PaintError::LayerHidden);
         }
         // Before anything below changes the document: a refused stroke leaves no trace.
+        if self.brush.target == PaintTarget::Content
+            && let Some(e @ (PaintError::NotAPaintLayer | PaintError::EditablePath | PaintError::EditableText)) =
+                subcraft_paint::target::target_blocker(self.selected_texture_set(), layer, self.brush.target, &self.brush.material)
+        {
+            return Err(e);
+        }
         if self.brush.mode == StrokeMode::Clone {
             let missing = if uv.is_some() { self.clone_source_uv().is_none() } else { self.clone_source.is_none() };
             if missing {

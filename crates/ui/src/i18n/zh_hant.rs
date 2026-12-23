@@ -833,6 +833,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Cache folder", "快取資料夾"),
     ("Choose…", "選擇…"),
     ("Default UV scale for materials", "材質的預設 UV 縮放"),
+    ("Add a paint layer when the selected layer can't be painted", "選取的圖層無法繪製時新增繪製圖層"),
+    ("On: a stroke on a fill layer or a folder goes on a new paint layer above it. Off: no layer is added, and the brush cursor shows that you need to select a paint layer.", "開啟：在填色圖層或資料夾上的筆觸會畫在其上方的新繪製圖層。關閉：不會新增圖層，筆刷游標會提示您需要選取繪製圖層。"),
     ("Colour picker reads the screen in the 3D and 2D views", "顏色選取器在 3D 與 2D 檢視中讀取畫面顏色"),
     ("Off: a colour picker's Pick a colour button takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings", "關閉：顏色選取器的「選取顏色」按鈕會在模型與 2D 檢視中取得材質本身的值，與滴管工具取得的值相同。開啟：取得該處顯示的顏色，包含光照與顯示設定"),
     ("Inverse direction", "反轉方向"),

@@ -833,6 +833,8 @@ pub static TABLE: &[(&str, &str)] = &[
     ("Cache folder", "캐시 폴더"),
     ("Choose…", "선택…"),
     ("Default UV scale for materials", "머티리얼 기본 UV 배율"),
+    ("Add a paint layer when the selected layer can't be painted", "선택한 레이어에 칠할 수 없으면 페인트 레이어 추가"),
+    ("On: a stroke on a fill layer or a folder goes on a new paint layer above it. Off: no layer is added, and the brush cursor shows that you need to select a paint layer.", "켜기: 채우기 레이어나 폴더에 그린 스트로크가 그 위의 새 페인트 레이어에 그려집니다. 끄기: 레이어가 추가되지 않으며, 브러시 커서가 페인트 레이어를 선택해야 한다고 알려 줍니다."),
     ("Colour picker reads the screen in the 3D and 2D views", "색상 선택기가 3D 및 2D 뷰에서 화면 색상을 읽음"),
     ("Off: a colour picker's Pick a colour button takes the material's own value on the model and in the 2D view, the same value the Eyedropper tool takes. On: it takes the colour shown there, with lighting and display settings", "끄기: 색상 선택기의 색상 선택 버튼이 모델과 2D 뷰에서 머티리얼 자체의 값을 가져옵니다(스포이트 도구와 같은 값). 켜기: 조명과 표시 설정이 적용된, 그곳에 보이는 색상을 가져옵니다"),
     ("Inverse direction", "방향 반전"),

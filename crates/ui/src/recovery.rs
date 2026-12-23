@@ -82,6 +82,9 @@ pub struct Preferences {
     /// Painter's "Only display the selected material when painting": the other texture sets are
     /// hidden in the 3D view while a stroke is in progress.
     pub only_selected_set_painting: bool,
+    /// A stroke while a fill layer, folder, path or text layer is selected paints on a new paint
+    /// layer above it. Off: the stroke is refused.
+    pub auto_paint_layer: bool,
     /// Mouse navigation of the 3D view.
     pub nav_scheme: crate::nav::NavScheme,
     /// Windows: which pen API gives the pressure (Windows Ink, Wintab, or Automatic).
@@ -200,6 +203,7 @@ impl Default for Preferences {
             use_gpu_baking: true,
             extra_bake_gpus: Vec::new(),
             only_selected_set_painting: false,
+            auto_paint_layer: true,
             nav_scheme: Default::default(),
             tablet_api: Default::default(),
             touch_mode: Default::default(),
@@ -510,6 +514,8 @@ pub fn preferences_window(state: &mut UiState, ctx: &egui::Context) {
             .on_hover_text("When a panel has more tabs than fit its width, they wrap onto a second row (and more) so every tab stays visible. Off: one row that scrolls with the mouse wheel.");
         pref_check(ui, &mut rec.prefs.only_selected_set_painting, PREF_DEFAULTS.only_selected_set_painting, "Only display the selected material when painting")
             .on_hover_text("While a stroke is in progress the 3D view shows only the texture set being painted, so nothing in front of it gets in the way.");
+        pref_check(ui, &mut rec.prefs.auto_paint_layer, PREF_DEFAULTS.auto_paint_layer, tr("Add a paint layer when the selected layer can't be painted"))
+            .on_hover_text(tr("On: a stroke on a fill layer or a folder goes on a new paint layer above it. Off: no layer is added, and the brush cursor shows that you need to select a paint layer."));
         ui.horizontal(|ui| {
             let l = crate::reset_row::label(ui, tr("3D navigation"));
             let r = egui::ComboBox::from_id_salt("nav_scheme").selected_text(rec.prefs.nav_scheme.label()).show_ui(ui, |ui| {
@@ -882,6 +888,7 @@ mod tests {
         assert_eq!(subcraft_render::ViewParams::new(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY).background, DEFAULT_BACKGROUND, "same plain background as the renderer's default");
         assert!(d.viewport.axis_indicator && d.default_uv_scale == 1.0 && d.cache_dir.is_empty());
         assert!(!d.picker_reads_screen, "the colour picker samples the material like the Eyedropper tool (issue #804)");
+        assert!(d.auto_paint_layer, "a stroke on a fill layer still adds a paint layer by default");
         let mut p = d.clone();
         p.camera_speed.wheel_invert = true;
         p.background_top = [0.2, 0.3, 0.4];
@@ -889,6 +896,7 @@ mod tests {
         p.default_uv_scale = 4.0;
         p.cache_dir = "D:/cache".into();
         p.picker_reads_screen = true;
+        p.auto_paint_layer = false;
         assert_eq!(Preferences::from_json_lenient(&serde_json::to_string(&p).unwrap()), p);
         let old = Preferences::from_json_lenient(r#"{"ui_size_percent":100}"#);
         assert_eq!((old.camera_speed, old.background_top, old.viewport.axis_indicator), (d.camera_speed, d.background_top, true), "older files get the defaults");
