@@ -54,8 +54,8 @@ fn position(output: &egui::FullOutput, label: &str) -> Option<Pos2> {
 #[test]
 fn bar_fits_wide_wrapped_and_tiny_docks_and_hides_for_non_paint_tools() {
     for width in [
-        1280.0, 1240.0, 1232.0, 1230.0, 1229.0, 1125.0, 1115.0, 1100.0, 1060.0, 1040.0, 1020.0, 1000.0, 980.0, 700.0, 600.0, 595.0, 540.0, 520.0, 480.0, 420.0,
-        300.0, 200.0,
+        1600.0, 1400.0, 1399.0, 1280.0, 1240.0, 1232.0, 1230.0, 1229.0, 1191.0, 1175.0, 1125.0, 1115.0, 1100.0, 1060.0, 1040.0, 1020.0, 1000.0, 980.0, 916.0, 900.0, 700.0, 656.0, 640.0, 600.0, 595.0, 540.0, 520.0, 480.0, 420.0, 396.0, 380.0,
+        300.0, 266.0, 250.0, 200.0,
     ] {
         let (mut state, ctx) = setup();
         state.session.brush.settings.size = 100.0;
@@ -77,7 +77,7 @@ fn bar_fits_wide_wrapped_and_tiny_docks_and_hides_for_non_paint_tools() {
         // Resolution and Albedo form a two-row left column; the main control band is centered
         // beside that column on wide docks and remains below it on narrow docks.
         let band_y = position(&output, "Albedo").map_or(view.y, |albedo| (view.y + albedo.y) * 0.5);
-        if width >= 1140.0 {
+        if width >= 1191.0 {
             assert!((brush.y - band_y).abs() < 3.0 && brush.x > view.x, "inline beside the filter column on wide docks (width {width}, brush {brush:?}, band_y {band_y}, view {view:?})");
         } else {
             assert!(brush.y > band_y + 15.0, "stacked rows on narrow docks");
@@ -86,7 +86,7 @@ fn bar_fits_wide_wrapped_and_tiny_docks_and_hides_for_non_paint_tools() {
             assert!(position(&output, "Anti-aliasing").is_some());
             assert!(position(&output, "AA").is_none());
         }
-        if width >= 640.0 {
+        if width >= 656.0 {
             for label in ["Size", "Flow", "Opacity", "Hardness"] {
                 assert!(
                     position(&output, label).is_some(),
@@ -239,7 +239,7 @@ fn grid_icon_toggles_and_axis_popup_persists_display_preferences_without_history
 }
 
 #[test]
-fn symmetry_popup_owns_all_axes_and_lazy_mouse_while_sidebar_has_no_duplicates() {
+fn symmetry_and_stabilizer_popups_work_while_sidebar_has_no_duplicates() {
     let (mut state, ctx) = setup();
     let before = state.session.document().clone();
     let history = state.session.history().entries().len();
@@ -261,7 +261,24 @@ fn symmetry_popup_owns_all_axes_and_lazy_mouse_while_sidebar_has_no_duplicates()
     }
     assert_eq!(state.session.brush.options.symmetry, [true; 3]);
     let (out, _) = frame(&mut state, &ctx, 1125.0, vec![]);
-    assert!(position(&out, "Stabilizer").is_some(), "one popover contains the stabilizer");
+    assert!(position(&out, " px lazy mouse").is_none(), "the stabilizer has its own menu");
+    // The labelled Stabilizer button on the bar: first click closes the symmetry menu.
+    let button = position(&out, "Stabilizer").expect("stabilizer button on the bar");
+    click(&mut state, &ctx, button);
+    for _ in 0..3 {
+        frame(&mut state, &ctx, 1125.0, vec![]);
+    }
+    let (out, _) = frame(&mut state, &ctx, 1125.0, vec![]);
+    if position(&out, " px lazy mouse").is_none() {
+        click(&mut state, &ctx, button);
+        for _ in 0..3 {
+            frame(&mut state, &ctx, 1125.0, vec![]);
+        }
+    }
+    let (out, _) = frame(&mut state, &ctx, 1125.0, vec![]);
+    click(&mut state, &ctx, position(&out, "Medium").expect("stabilizer presets"));
+    assert_eq!(state.session.brush.options.smoothing, 0.7);
+    let (out, _) = frame(&mut state, &ctx, 1125.0, vec![]);
     // The lazy mouse slider: its value text and the rail on the same row.
     let value = position(&out, " px lazy mouse").expect("lazy mouse slider value");
     let rail = out
