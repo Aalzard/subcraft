@@ -3347,17 +3347,17 @@ impl Session {
             return Err(PaintError::LayerHidden);
         }
         // Before anything below changes the document: a refused stroke leaves no trace.
-        if self.brush.target == PaintTarget::Content
-            && let Some(e @ (PaintError::NotAPaintLayer | PaintError::EditablePath | PaintError::EditableText)) =
-                subcraft_paint::target::target_blocker(self.selected_texture_set(), layer, self.brush.target, &self.brush.material)
-        {
-            return Err(e);
-        }
         if self.brush.mode == StrokeMode::Clone {
             let missing = if uv.is_some() { self.clone_source_uv().is_none() } else { self.clone_source.is_none() };
             if missing {
                 return Err(PaintError::NoCloneSource);
             }
+        }
+        if self.brush.target == PaintTarget::Content
+            && let Some(e @ (PaintError::NotAPaintLayer | PaintError::EditablePath | PaintError::EditableText)) =
+                subcraft_paint::target::target_blocker(self.selected_texture_set(), layer, self.brush.target, &self.brush.material)
+        {
+            return Err(e);
         }
         // A normal-map / height stamp turns on its channel on the layer with the first stroke.
         let stamp = self.stroke_stamp();
