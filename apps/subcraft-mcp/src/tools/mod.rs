@@ -357,7 +357,7 @@ space \"view\": points are [x, y] pixels in the render_preview image taken with 
             json!({ "path": { "type": "string", "description": "Where to save first (.subcraft); default the project's file." } }), &[], false),
 
         // ----- bake, export, render
-        tool("bake_mesh_maps", "Bake mesh maps", "Bake mesh maps (normal, world_space_normal, id, ambient_occlusion, curvature, position, thickness, height, bent_normal) for smart materials, generators and export. Optional high-poly model. Runs on the CPU and can take minutes at high resolution.",
+        tool("bake_mesh_maps", "Bake mesh maps", "Bake mesh maps (normal, world_space_normal, id, ambient_occlusion, curvature, position, thickness, height, bent_normal) for smart materials, generators and export. Optional high-poly model. Runs on the GPU when there is one, otherwise on the CPU, where it can take minutes at high resolution; `summary` in the result says which.",
             json!({
                 "maps": { "type": "array", "items": { "type": "string" }, "description": "Default all." },
                 "size": { "type": "integer", "description": "Default: each texture set's resolution (max 4096)." },
@@ -366,6 +366,7 @@ space \"view\": points are [x, y] pixels in the render_preview image taken with 
                 "ao_samples": { "type": "integer" }, "ao_distance": { "type": "number" },
                 "curvature_radius": { "type": "number" }, "cage_front": { "type": "number" }, "cage_rear": { "type": "number" },
                 "match_by_name": { "type": "boolean", "description": "High-poly rays only hit parts with matching names (_low/_high)." },
+                "use_gpu": { "type": "boolean", "description": "false bakes on the CPU only. Default true (plugins inside the desktop app: false); without a usable GPU the CPU takes over." },
                 "ao_layer": { "type": "boolean", "description": "Add a bottom 'Baked AO' fill layer so the baked AO reaches the ambient_occlusion channel and exports (default true; only for texture sets with that channel)." },
             }), &[], false),
         tool("export_templates", "Export presets", "Export templates and the maps each writes.", json!({}), &[], true),

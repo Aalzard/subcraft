@@ -20,6 +20,8 @@ mod tools;
 mod tests;
 #[cfg(test)]
 mod script_tests;
+#[cfg(test)]
+mod bake_gpu_tests;
 
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -117,9 +119,18 @@ pub mod lifecycle {
     }
 }
 
+/// Let `bake_mesh_maps` cast its rays on the GPU (ADR-0039). Called once when the process starts;
+/// the device is created by the first bake that wants it, so a server that never bakes opens none.
+/// GPU compositing (ADR-0044) is not registered: this is about baking, and on an Apple M5 Max its
+/// whole-set edits measured no faster than the CPU.
+pub(crate) fn register_gpu_baking() {
+    subcraft_mesh::ray_batch::register_ray_backend(subcraft_render::ray_bake::create_backend);
+}
+
 /// The MCP server loop: JSON-RPC over stdin / stdout until stdin closes.
 pub fn run_stdio() {
     lifecycle::watch_parent();
+    register_gpu_baking();
     let mut server = server::Server::new();
     let mut stdin = std::io::stdin().lock();
     let mut line = Vec::new();

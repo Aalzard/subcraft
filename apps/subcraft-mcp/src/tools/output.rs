@@ -21,8 +21,9 @@ use crate::tools::paint::{camera_view, view_size};
 // ----- bake ---------------------------------------------------------------------------------------
 
 pub fn bake(server: &mut Server, args: &Args) -> Res<Reply> {
+    let use_gpu = args.bool("use_gpu")?.unwrap_or(server.bake_on_gpu);
     let session = server.session()?;
-    let mut settings = BakeSettings { use_gpu: false, ..BakeSettings::default() };
+    let mut settings = BakeSettings { use_gpu, ..BakeSettings::default() };
     if let Some(maps) = args.strings("maps")? {
         settings.maps = maps.iter().map(|m| mesh_map(m)).collect::<Res<_>>()?;
     }

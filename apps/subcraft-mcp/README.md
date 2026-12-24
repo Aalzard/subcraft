@@ -20,7 +20,7 @@ It speaks MCP over stdio (one JSON-RPC message per line) and holds one open proj
 | Shelf | `shelf_list`, `apply_material`, `apply_smart_mask`, `import_textures` (a texture set from files), `save_to_library` (a layer as a smart material or smart mask, shared with the app) |
 | Painting | `brush_set` (paint, erase, smudge, clone), `paint_stroke` (in UV space, or in the pixels of a `render_preview` image), `paint_fill` (triangle / mesh piece / UV island), `pick`, `stencil_set` (paint through an image), `clone_source` |
 | Pen and text | `pen_path` (editable Bezier lines as layers, from points or exact anchors), `text_add`, `text_update` (editable text decals with bundled, installed or embedded `.ttf`/`.otf` fonts), `fonts_list` |
-| Output | `bake_mesh_maps` (9 maps, optional high poly, streams MCP progress notifications), `export_templates`, `export_textures`, `export_scene` (OBJ, glTF, GLB, USDA), `render_preview` (any angle, named views, channel views, environments), `render_texture` (a channel or baked map as a flat image) |
+| Output | `bake_mesh_maps` (9 maps, optional high poly, on the GPU when there is one, `use_gpu: false` for the CPU, streams MCP progress notifications), `export_templates`, `export_textures`, `export_scene` (OBJ, glTF, GLB, USDA), `render_preview` (any angle, named views, channel views, environments), `render_texture` (a channel or baked map as a flat image) |
 | Desktop app | `open_in_app`: save and open the project in the SubCraft app for the user to look at or keep working on; `project_open` picks their saved changes up again |
 
 Layers and texture sets can be named by id or by exact name. Every edit is an undo step.
