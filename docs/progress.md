@@ -6561,6 +6561,3 @@ the CPU ray baker: `bake_mesh_maps` forced `use_gpu: false`, and only the deskto
   its shaders run on the processor anyway. The app's own baker is unchanged. Checked with the adapter test inverted
   for one run (the real process then bakes on the CPU) and `a_software_adapter_is_not_hardware`, not on lavapipe itself.
 * Not checked: Windows and Linux. Normal, world normal, position, ID and height stay on the CPU.
-* `cargo test --workspace --no-fail-fast` (macOS): 2928 passed, 2 failed, 6 ignored. Both failures were
-  there before this branch touched their crates: `subcraft-render` `display::the_grid_draws_in_the_chosen_plane_with_its_color_and_opacity`
-  and `subcraft-ui` `shelf_stencil::an_alpha_dropped_on_the_stencil_block_becomes_the_stencil`.
