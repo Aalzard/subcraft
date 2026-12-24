@@ -37,13 +37,15 @@ pub struct Server {
     pub session: Option<Session>,
     library: Option<Library>,
     pub library_notes: Vec<String>,
+    /// Whether `bake_mesh_maps` uses the GPU when the call does not say (`use_gpu`).
+    pub bake_on_gpu: bool,
     gpu: Option<Gpu>,
     gpu_error: Option<String>,
 }
 
 impl Server {
     pub fn new() -> Self {
-        Self { session: None, library: None, library_notes: Vec::new(), gpu: None, gpu_error: None }
+        Self { session: None, library: None, library_notes: Vec::new(), bake_on_gpu: true, gpu: None, gpu_error: None }
     }
 
     /// Run one tool. Errors and panics become an `isError` result the agent can read.

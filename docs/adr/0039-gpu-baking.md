@@ -61,3 +61,6 @@ Large meshes bake much faster where an adapter exists. CI (llvmpipe) runs the sa
 slowly but correctly; tests skip with "no adapter" if there is none. The shaders add no
 dependencies. Bent normal, height and the high-poly projection stay on the CPU until
 measurements justify moving them.
+
+Update (2026-12-24): `subcraft-mcp` registers the backend too, so headless bakes use the GPU by default
+(`bake_mesh_maps` with `use_gpu: false` keeps the CPU). It refuses software adapters, as GPU compositing does. Plugins inside the app stay on the CPU unless they ask.

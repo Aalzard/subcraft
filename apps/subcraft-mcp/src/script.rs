@@ -80,6 +80,9 @@ pub fn run(server: Server, source: &str, blocked: &'static [&'static str]) -> (S
 /// server for the run and comes back out, edited.
 pub fn run_on_session(session: Session, source: &str) -> (Session, Outcome) {
     let mut server = Server::new();
+    // The app's "Use GPU for baking" preference (also turned off after a lost GPU) is not known
+    // here, so a plugin has to ask for the GPU.
+    server.bake_on_gpu = false;
     server.session = Some(session);
     let (mut server, outcome) = run(server, source, APP_BLOCKED);
     let session = server.session.take().expect("blocked tools cannot close the project");
@@ -155,6 +158,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             return 2;
         }
     };
+    crate::register_gpu_baking();
     let mut server = Server::new();
     if let Some(project) = args.get(1) {
         let opened = server.call("project_open", serde_json::json!({ "path": project }));

@@ -61,6 +61,20 @@ pub fn secondary_adapter() -> Option<(wgpu::Instance, wgpu::Adapter)> {
 /// `None` when the machine has no usable adapter; callers should skip rather than fail.
 pub fn device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let (_instance, adapter) = secondary_adapter()?;
+    open(adapter)
+}
+
+/// Like [`device`], but `None` when the only adapter is a software one.
+pub fn hardware_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let (_instance, adapter) = secondary_adapter()?;
+    if !is_hardware(adapter.get_info().device_type) {
+        log::info!("{} is a software adapter; not used", adapter.get_info().name);
+        return None;
+    }
+    open(adapter)
+}
+
+fn open(adapter: wgpu::Adapter) -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("subcraft headless"),
         ..Default::default()
@@ -69,9 +83,24 @@ pub fn device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
     Some((adapter, device, queue))
 }
 
+/// Whether this adapter is real graphics hardware. Software adapters (lavapipe, WARP) run shaders
+/// on the processor.
+pub fn is_hardware(kind: wgpu::DeviceType) -> bool {
+    kind != wgpu::DeviceType::Cpu
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_software_adapter_is_not_hardware() {
+        use wgpu::DeviceType::*;
+        assert!(!is_hardware(Cpu));
+        for kind in [DiscreteGpu, IntegratedGpu, VirtualGpu, Other] {
+            assert!(is_hardware(kind), "{kind:?}");
+        }
+    }
 
     #[test]
     fn secondary_instances_follow_the_window_api_only() {

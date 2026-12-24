@@ -6535,3 +6535,29 @@ entries in `Cargo.lock`). Project schema unchanged (21).
 * Not checked on real hardware: #814 on a real Windows pointer device, System title bar on GNOME Wayland (winit's
   fallback frame, documented in the tooltip).
 * Left out: #790 (draft, superseded by #792), #677 (draft), #641, #432, #428, #92, #62 (older open PRs).
+
+## MCP server bakes on the GPU (2026-12-24, branch `claude/cpu-gpu-acceleration-8b7931`)
+
+Report: CPU use climbs while working. A running `subcraft-mcp` was sampled at about 1600 % CPU (18 threads) inside
+the CPU ray baker: `bake_mesh_maps` forced `use_gpu: false`, and only the desktop app registered a ray backend.
+
+* `subcraft-mcp` (stdio and `--script`) registers the ADR-0039 ray backend at start; the device is created by the
+  first bake. `bake_mesh_maps` takes `use_gpu` (default true); no adapter or a refused map falls back to the CPU as in
+  the app. Plugins inside the app default to the CPU: the script engine does not see "Use GPU for baking".
+* GPU compositing is not registered there. `gpu_composite_bench` (paint stack, medians of 3) on an Apple M5 Max with
+  other work running: 2048² toggle 22 ms CPU vs 34 ms GPU, 4096² toggle 138 vs 346 ms, 4096² top opacity 211 vs 212 ms.
+* **Measured** through `subcraft-mcp --script`, project + all 9 maps at 2048² (Apple M5 Max, one run each, machine in use):
+
+| Model | CPU: wall / CPU time | GPU: wall / CPU time |
+|---|---|---|
+| sample crate (2 texture sets) | 8.4 s / 96 s | 4.5 s / 30 s |
+| torus, 499,520 triangles (plus 4 map previews) | 26.5 s / 295 s | 6.2 s / 22 s |
+
+* The torus maps, 8-bit CPU vs GPU: mean difference at most 0.001 of 255, 99th percentile 0, largest 7 (bent normal).
+* Tests: `bake_gpu_tests` (a refusing stand-in backend: GPU asked for by default, CPU fallback, `use_gpu: false`, plugin
+  default) and `tests/gpu_bake_server.rs` (the real process over stdio, then `--script`; fails without the registration,
+  expects the CPU when there is no hardware GPU).
+* A software adapter (lavapipe, WARP) does not count as a GPU for `subcraft-mcp` (`ray_bake::create_hardware_backend`):
+  its shaders run on the processor anyway. The app's own baker is unchanged. Checked with the adapter test inverted
+  for one run (the real process then bakes on the CPU) and `a_software_adapter_is_not_hardware`, not on lavapipe itself.
+* Not checked: Windows and Linux. Normal, world normal, position, ID and height stay on the CPU.
