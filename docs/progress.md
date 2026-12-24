@@ -6555,9 +6555,12 @@ the CPU ray baker: `bake_mesh_maps` forced `use_gpu: false`, and only the deskto
 
 * The torus maps, 8-bit CPU vs GPU: mean difference at most 0.001 of 255, 99th percentile 0, largest 7 (bent normal).
 * Tests: `bake_gpu_tests` (a refusing stand-in backend: GPU asked for by default, CPU fallback, `use_gpu: false`, plugin
-  default) and `tests/gpu_bake_server.rs` (the real process over stdio and `--script`; fails without the registration,
-  checks the CPU fallback when there is no adapter).
-* Not checked: Windows, Linux and software adapters. Normal, world normal, position, ID and height stay on the CPU.
-* `cargo test --workspace --no-fail-fast` (macOS): 2928 passed, 2 failed, 6 ignored. Both failures are in crates this
-  change does not touch: `subcraft-render` `display::the_grid_draws_in_the_chosen_plane_with_its_color_and_opacity`
+  default) and `tests/gpu_bake_server.rs` (the real process over stdio, then `--script`; fails without the registration,
+  expects the CPU when there is no hardware GPU).
+* A software adapter (lavapipe, WARP) does not count as a GPU for `subcraft-mcp` (`ray_bake::create_hardware_backend`):
+  its shaders run on the processor anyway. The app's own baker is unchanged. Checked with the adapter test inverted
+  for one run (the real process then bakes on the CPU) and `a_software_adapter_is_not_hardware`, not on lavapipe itself.
+* Not checked: Windows and Linux. Normal, world normal, position, ID and height stay on the CPU.
+* `cargo test --workspace --no-fail-fast` (macOS): 2928 passed, 2 failed, 6 ignored. Both failures were
+  there before this branch touched their crates: `subcraft-render` `display::the_grid_draws_in_the_chosen_plane_with_its_color_and_opacity`
   and `subcraft-ui` `shelf_stencil::an_alpha_dropped_on_the_stencil_block_becomes_the_stencil`.

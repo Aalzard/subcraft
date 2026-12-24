@@ -56,12 +56,21 @@ pub struct GpuRayBaker {
 
 /// Registered with `subcraft_mesh::ray_batch::register_ray_backend` by the application.
 pub fn create_backend() -> Option<Arc<dyn RayBatchBackend>> {
-    let (adapter, device, queue) = crate::headless::device()?;
+    crate::headless::device().map(backend_on)
+}
+
+/// [`create_backend`] for a process that may run on a machine without a GPU (`subcraft-mcp`):
+/// `None` on a software adapter, where the CPU baker does the same work without the detour.
+pub fn create_hardware_backend() -> Option<Arc<dyn RayBatchBackend>> {
+    crate::headless::hardware_device().map(backend_on)
+}
+
+fn backend_on((adapter, device, queue): (wgpu::Adapter, wgpu::Device, wgpu::Queue)) -> Arc<dyn RayBatchBackend> {
     let lost = Arc::new(AtomicBool::new(false));
     crate::caps::install_worker_error_handlers(&device, "baking", lost.clone());
     let mut baker = GpuRayBaker::new(&adapter, device, queue);
     baker.lost = lost;
-    Some(Arc::new(baker))
+    Arc::new(baker)
 }
 
 /// A graphics adapter that can bake (multi-GPU baking, issue #731).

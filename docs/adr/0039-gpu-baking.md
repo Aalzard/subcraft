@@ -63,4 +63,4 @@ dependencies. Bent normal, height and the high-poly projection stay on the CPU u
 measurements justify moving them.
 
 Update (2026-12-24): `subcraft-mcp` registers the backend too, so headless bakes use the GPU by default
-(`bake_mesh_maps` with `use_gpu: false` keeps the CPU). Plugins inside the app stay on the CPU unless they ask.
+(`bake_mesh_maps` with `use_gpu: false` keeps the CPU). It refuses software adapters, as GPU compositing does. Plugins inside the app stay on the CPU unless they ask.

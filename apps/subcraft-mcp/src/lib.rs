@@ -121,10 +121,11 @@ pub mod lifecycle {
 
 /// Let `bake_mesh_maps` cast its rays on the GPU (ADR-0039). Called once when the process starts;
 /// the device is created by the first bake that wants it, so a server that never bakes opens none.
+/// A software adapter (lavapipe on a machine without a GPU) does not count: the CPU baker runs.
 /// GPU compositing (ADR-0044) is not registered: this is about baking, and on an Apple M5 Max its
 /// whole-set edits measured no faster than the CPU.
 pub(crate) fn register_gpu_baking() {
-    subcraft_mesh::ray_batch::register_ray_backend(subcraft_render::ray_bake::create_backend);
+    subcraft_mesh::ray_batch::register_ray_backend(subcraft_render::ray_bake::create_hardware_backend);
 }
 
 /// The MCP server loop: JSON-RPC over stdin / stdout until stdin closes.

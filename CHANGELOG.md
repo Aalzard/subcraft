@@ -6,7 +6,7 @@ What changed in SubCraft, newest first. Download the latest build from the
 ## Unreleased
 
 ### Changed
-- MCP server and `subcraft-mcp --script`: `bake_mesh_maps` bakes ambient occlusion, curvature, thickness and bent normal on the GPU when there is one, instead of loading every CPU core. `use_gpu: false` keeps a bake on the CPU. Plugins inside the app still bake on the CPU unless they pass `use_gpu: true`.
+- MCP server and `subcraft-mcp --script`: `bake_mesh_maps` bakes ambient occlusion, curvature, thickness and bent normal on the GPU when there is a hardware one, instead of loading every CPU core. `use_gpu: false` keeps a bake on the CPU. Plugins inside the app still bake on the CPU unless they pass `use_gpu: true`.
 
 ## 0.8.4 - 2026-12-21
 

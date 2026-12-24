@@ -366,7 +366,7 @@ space \"view\": points are [x, y] pixels in the render_preview image taken with 
                 "ao_samples": { "type": "integer" }, "ao_distance": { "type": "number" },
                 "curvature_radius": { "type": "number" }, "cage_front": { "type": "number" }, "cage_rear": { "type": "number" },
                 "match_by_name": { "type": "boolean", "description": "High-poly rays only hit parts with matching names (_low/_high)." },
-                "use_gpu": { "type": "boolean", "description": "false bakes on the CPU only. Default true (plugins inside the desktop app: false); without a usable GPU the CPU takes over." },
+                "use_gpu": { "type": "boolean", "description": "false bakes on the CPU only. Default true (plugins inside the desktop app: false); without a hardware GPU the CPU takes over." },
                 "ao_layer": { "type": "boolean", "description": "Add a bottom 'Baked AO' fill layer so the baked AO reaches the ambient_occlusion channel and exports (default true; only for texture sets with that channel)." },
             }), &[], false),
         tool("export_templates", "Export presets", "Export templates and the maps each writes.", json!({}), &[], true),

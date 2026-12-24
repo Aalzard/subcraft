@@ -1,25 +1,36 @@
 //! The real `subcraft-mcp` process bakes on the GPU, over stdio and with `--script`. Without a
-//! graphics adapter the same calls must finish on the CPU.
+//! hardware GPU (no adapter, or a software one such as lavapipe) the same calls must bake on the
+//! CPU. One test runs both in turn: lavapipe can crash when several devices are created at once.
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
+use subcraft_render::headless;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_subcraft-mcp");
 
 #[track_caller]
-fn assert_path(summary: &str) {
-    if subcraft_render::headless::device().is_some() {
+fn assert_path(summary: &str, hardware: bool) {
+    if hardware {
         assert!(summary.contains("on GPU ("), "{summary}");
     } else {
-        eprintln!("no adapter: checking the CPU fallback only");
-        assert!(summary.ends_with("on CPU"), "{summary}");
+        assert!(summary.ends_with("on CPU") && !summary.contains("GPU"), "{summary}");
     }
 }
 
 #[test]
-fn the_stdio_server_bakes_on_the_gpu() {
+fn the_server_bakes_on_a_hardware_gpu_and_otherwise_on_the_cpu() {
+    let hardware = headless::secondary_adapter().is_some_and(|(_, a)| headless::is_hardware(a.get_info().device_type));
+    if !hardware {
+        eprintln!("no hardware GPU: checking that the CPU bakes");
+    }
+    assert_path(&stdio_bake(), hardware);
+    assert_path(&script_bake(), hardware);
+}
+
+/// Bake AO through the stdio server and return the job summary.
+fn stdio_bake() -> String {
     let mut child = Command::new(SERVER).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
@@ -32,13 +43,13 @@ fn the_stdio_server_bakes_on_the_gpu() {
     call("project_new", json!({ "model_path": "sample", "resolution": 256 }));
     let args = json!({ "maps": ["ambient_occlusion"], "size": 128 });
     let body = call("bake_mesh_maps", args);
-    assert_path(body["jobs"][0]["summary"].as_str().unwrap());
     drop(stdin);
     assert!(child.wait().unwrap().success());
+    body["jobs"][0]["summary"].as_str().unwrap().to_string()
 }
 
-#[test]
-fn a_headless_script_bakes_on_the_gpu() {
+/// Bake AO with `--script` and return the job summary.
+fn script_bake() -> String {
     let dir = std::env::temp_dir().join(format!("subcraft-mcp-gpu-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("bake.rhai");
@@ -50,5 +61,5 @@ fn a_headless_script_bakes_on_the_gpu() {
     let out = Command::new(SERVER).arg("--script").arg(&file).output().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_path(String::from_utf8_lossy(&out.stdout).trim());
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
