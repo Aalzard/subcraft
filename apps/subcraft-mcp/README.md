@@ -78,7 +78,7 @@ you ask. It keeps a few guard rails:
   `discard_unsaved` is set.
 - No live link to an open app window: the server and the app each work on their own copy and
   exchange it through the `.subcraft` file (`open_in_app`, `project_open`).
-- Baking runs on the CPU (GPU ray baking is not used headlessly).
+- Normal, world space normal, position, ID and height bake on the CPU; without a hardware GPU all maps do.
 - In WSL, previews render with llvmpipe. That is fast enough (0.2-0.3 s for 1024 px on a 32-thread
   CPU); the GPU routes WSL offers do not work: Ubuntu's Mesa has no Vulkan-on-D3D12 (dozen) driver,
   and wgpu's GL backend on Mesa's d3d12 driver rejects SubCraft's shaders ("an image was used with
